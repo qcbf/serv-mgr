@@ -1,0 +1,10 @@
+.local/
+dist/
+node_modules/
+*.db
+*.db-wal
+*.db-shm
+*.exe
+/data/
+initial-password
+public/assets.zip

@@ -1,0 +1,28 @@
+# Place in the http context, e.g. /etc/nginx/conf.d/panel.conf.
+# Replace the hostname, certificate paths and upstream port before enabling.
+map $http_upgrade $servmgr_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name panel.example.com;
+    ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 0;
+    location / {
+        proxy_pass http://127.0.0.1:19800;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $servmgr_connection;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 750s;
+        proxy_send_timeout 750s;
+    }
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=ServMgr single-host administration
+After=network.target
+
+[Service]
+Type=simple
+User=root
+StateDirectory=serv-mgr
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/serv-mgr
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/sbin/serv-mgr -data-dir /var/lib/serv-mgr
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
