@@ -127,7 +127,7 @@ async function boot() {
   if (section === 'overview') return (await import('./overview.js')).render(root, tab, api)
   if (section === 'terminal') {
     if (tab === 'settings') return (await import('./terminal-settings.js')).render(root, api, session)
-    return (await import('./terminal.js')).render(root, session)
+    return (await import('./terminal.js')).render(root, api, session)
   }
   if (section === 'system') return (await import('./system.js')).renderSystem(root, tab, api)
   if (section === 'settings') return (await import('./settings.js')).render(root, tab, api, session, menus)

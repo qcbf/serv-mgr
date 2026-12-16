@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,16 +15,6 @@ import (
 	"serv-mgr/internal/httpx"
 )
 
-const cookieName = "servmgr_session"
-
-type session struct {
-	id, csrf string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	created  time.Time
-	expires  int64
-	timer    *time.Timer
-}
 type failure struct {
 	first time.Time
 	count int
@@ -37,6 +25,7 @@ type App struct {
 	mu        sync.Mutex
 	db        *sql.DB
 	ctx       context.Context
+	instance  string
 	config    Config
 	hash      []byte
 	initial   string
@@ -45,87 +34,37 @@ type App struct {
 	sessions  map[string]*session
 	failures  map[string]failure
 	checks    chan struct{}
-	terminals map[*terminal]struct{}
+	terminals map[string]*terminal
 }
 
 func New(ctx context.Context, db *sql.DB, dir string, reset bool) (*App, error) {
-	a := &App{ctx: ctx, db: db, sessions: make(map[string]*session), failures: make(map[string]failure),
-		checks: make(chan struct{}, 1), terminals: make(map[*terminal]struct{})}
+	a := &App{ctx: ctx, db: db, instance: secret(), sessions: make(map[string]*session), failures: make(map[string]failure),
+		checks: make(chan struct{}, 1), terminals: make(map[string]*terminal)}
 	if err := a.load(dir, reset); err != nil {
 		return nil, err
 	}
 	if err := a.loadBans(reset); err != nil {
 		return nil, err
 	}
+	if err := a.loadSessions(); err != nil {
+		return nil, err
+	}
 	context.AfterFunc(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		for _, s := range a.sessions {
-			a.revoke(s)
+			a.dropSession(s)
 		}
 	})
 	return a, nil
 }
 
-func (a *App) revoke(s *session) {
-	delete(a.sessions, s.id)
-	if s.timer != nil {
-		s.timer.Stop()
-	}
-	s.cancel()
-}
-
-// Renew a session in place so its existing terminal connections stay open.
-// Caller holds a.mu. Zero means no server-side expiration.
-func (a *App) renew(w http.ResponseWriter, r *http.Request, s *session) {
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
-	}
-	expires := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-	s.expires = 0
-	if a.config.Hours > 0 {
-		d := timerDuration(a.config.Hours, time.Hour)
-		expires = time.Now().Add(d)
-		s.expires = expires.Unix()
-		var timer *time.Timer
-		timer = time.AfterFunc(d, func() {
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			if s.timer == timer && a.sessions[s.id] == s {
-				a.revoke(s)
-			}
-		})
-		s.timer = timer
-	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.id, Path: "/", HttpOnly: true, Secure: r.TLS != nil || strings.HasPrefix(r.Header.Get("Origin"), "https://"), SameSite: http.SameSiteStrictMode, Expires: expires})
-}
-
-func (a *App) find(r *http.Request) *session {
-	c, err := r.Cookie(cookieName)
-	if err != nil {
-		return nil
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	s := a.sessions[c.Value]
-	if s != nil && s.ctx.Err() != nil {
-		a.revoke(s)
-		return nil
-	}
-	return s
-}
-
-func expireCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", HttpOnly: true, MaxAge: -1, SameSite: http.SameSiteStrictMode})
-}
-
-func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) bool {
+func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) []byte {
 	select {
 	case a.checks <- struct{}{}:
 		defer func() { <-a.checks }()
 	case <-r.Context().Done():
-		return false
+		return nil
 	}
 	now := time.Now()
 	a.mu.Lock()
@@ -136,7 +75,7 @@ func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) bo
 	a.mu.Unlock()
 	if f.until.After(now) {
 		blockedResponse(w, f.until, now)
-		return false
+		return nil
 	}
 	var ok bool
 	if digest, prefixed := bytes.CutPrefix(hash, []byte(prehash)); prefixed {
@@ -150,10 +89,10 @@ func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) bo
 	if !ok || !bytes.Equal(hash, a.hash) {
 		a.recordFailure(host, time.Now())
 		httpx.Error(w, 401, "密码错误")
-		return false
+		return nil
 	}
 	delete(a.failures, host)
-	return true
+	return hash
 }
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
@@ -161,10 +100,8 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	a.mu.Lock()
-	hash := a.hash
-	a.mu.Unlock()
-	if !a.verify(w, r, in.Password) {
+	hash := a.verify(w, r, in.Password)
+	if hash == nil {
 		return
 	}
 	a.mu.Lock()
@@ -173,25 +110,17 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 401, "密码已变更，请重试")
 		return
 	}
+	var previous *session
 	if c, err := r.Cookie(cookieName); err == nil {
-		if old := a.sessions[c.Value]; old != nil {
-			a.revoke(old)
-		}
+		previous = a.sessions[sessionID(c.Value)]
 	}
-	if limit := a.config.SessionLimit; limit > 0 && len(a.sessions) >= limit {
-		active := make([]*session, 0, len(a.sessions))
-		for _, s := range a.sessions {
-			active = append(active, s)
-		}
-		slices.SortFunc(active, func(a, b *session) int { return a.created.Compare(b.created) })
-		for _, s := range active[:len(active)-limit+1] {
-			a.revoke(s)
-		}
+	token := secret()
+	s, err := a.createSession(r.Context(), token, previous)
+	if err != nil {
+		httpx.Error(w, 500, "无法保存登录会话")
+		return
 	}
-	ctx, cancel := context.WithCancel(a.ctx)
-	s := &session{id: secret(), csrf: secret(), ctx: ctx, cancel: cancel, created: time.Now()}
-	a.sessions[s.id] = s
-	a.renew(w, r, s)
+	setSessionCookie(w, r, token, s.expires)
 	httpx.JSON(w, map[string]any{"home": a.config.Home})
 }
 
@@ -219,7 +148,7 @@ func (a *App) Handler(mux *http.ServeMux) http.Handler {
 		s := a.find(r)
 		if r.Method == http.MethodGet && r.URL.Path == "/api/session" {
 			cfg := a.Config()
-			info := map[string]any{"authenticated": s != nil, "name": cfg.Name}
+			info := map[string]any{"authenticated": s != nil, "name": cfg.Name, "instance": a.instance}
 			if s != nil {
 				info["csrf"], info["config"], info["address"] = s.csrf, cfg, a.Address
 				a.mu.Lock()
@@ -242,14 +171,26 @@ func (a *App) Handler(mux *http.ServeMux) http.Handler {
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/api/logout" {
 			a.mu.Lock()
-			a.revoke(s)
-			a.mu.Unlock()
+			defer a.mu.Unlock()
+			if _, err := a.db.ExecContext(r.Context(), "DELETE FROM panel_sessions WHERE id=?", s.id); err != nil {
+				httpx.Error(w, 500, "无法注销登录会话")
+				return
+			}
+			a.dropSession(s)
 			expireCookie(w)
 			httpx.JSON(w, map[string]bool{"ok": true})
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/api/terminal" {
 			a.connect(w, r, s)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/terminal/cwd" {
+			a.terminalDirectory(w, r, s)
+			return
+		}
+		if r.URL.Path == "/api/terminal/tmux" && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+			a.manageTmux(w, r, s)
 			return
 		}
 		mux.ServeHTTP(w, r)

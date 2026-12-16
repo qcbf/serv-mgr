@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -42,7 +43,7 @@ var homes = map[string]bool{
 	"/terminal/shell": true, "/terminal/settings": true,
 	"/system/host": true, "/system/files": true, "/system/network": true,
 	"/system/ssh": true, "/system/fail2ban": true, "/system/swap": true,
-	"/system/cleanup": true,
+	"/system/cleanup":   true,
 	"/settings/general": true, "/settings/daemon": true, "/settings/monitor": true, "/settings/security": true,
 	"/settings/update": true,
 }
@@ -89,6 +90,9 @@ func (a *App) load(dir string, reset bool) error {
 	if _, err := a.db.Exec(`CREATE TABLE IF NOT EXISTS panel (
  id INTEGER PRIMARY KEY CHECK(id=1), config BLOB NOT NULL, hash BLOB NOT NULL
  )`); err != nil {
+		return err
+	}
+	if err := a.initSessions(); err != nil {
 		return err
 	}
 	var data []byte
@@ -160,11 +164,21 @@ func (a *App) update(w http.ResponseWriter, r *http.Request) {
 	data, _ := json.Marshal(cfg)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.saveConfig(r.Context(), data, cfg.LoginAttempts == 0); err != nil {
+	previous := a.config
+	cookie, _ := r.Cookie(cookieName)
+	var renewing *session
+	var expiry int64
+	if previous.Hours != cfg.Hours && cookie != nil {
+		now := time.Now()
+		if s := a.sessions[sessionID(cookie.Value)]; s != nil && s.ctx.Err() == nil && !s.expired(now) {
+			renewing = s
+			expiry = sessionExpiry(now, cfg.Hours)
+		}
+	}
+	if err := a.saveConfig(r.Context(), data, cfg.LoginAttempts == 0, renewing, expiry); err != nil {
 		httpx.Error(w, 500, "无法保存设置")
 		return
 	}
-	previous := a.config
 	a.config = cfg
 	if previous.LoginAttempts != cfg.LoginAttempts || previous.LoginWindowMinutes != cfg.LoginWindowMinutes || previous.TrustedProxy != cfg.TrustedProxy {
 		for ip, f := range a.failures {
@@ -173,12 +187,11 @@ func (a *App) update(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if previous.Hours != cfg.Hours {
-		if cookie, err := r.Cookie(cookieName); err == nil {
-			if s := a.sessions[cookie.Value]; s != nil {
-				a.renew(w, r, s)
-			}
-		}
+	if renewing != nil {
+		// Keep the session context so connected terminals can continue using it.
+		renewing.expires = expiry
+		a.scheduleExpiry(renewing)
+		setSessionCookie(w, r, cookie.Value, expiry)
 	}
 	if !cfg.Terminal {
 		a.closeTerminals()
@@ -195,7 +208,8 @@ func (a *App) password(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "请输入新密码")
 		return
 	}
-	if !a.verify(w, r, in.Current) {
+	previous := a.verify(w, r, in.Current)
+	if previous == nil {
 		return
 	}
 	hash, err := passwordHash(in.Password)
@@ -205,13 +219,17 @@ func (a *App) password(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !bytes.Equal(previous, a.hash) {
+		httpx.Error(w, 401, "密码已变更，请重试")
+		return
+	}
 	if _, err = a.db.ExecContext(r.Context(), "UPDATE panel SET hash=? WHERE id=1", hash); err != nil {
 		httpx.Error(w, 500, "无法保存密码")
 		return
 	}
 	a.hash = hash
 	for _, s := range a.sessions {
-		a.revoke(s)
+		a.dropSession(s)
 	}
 	expireCookie(w)
 	_ = os.Remove(a.initial)

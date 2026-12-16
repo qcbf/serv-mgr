@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/mail"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,16 +17,18 @@ import (
 
 type siteRow struct {
 	site
-	Custom    bool   `json:"custom,omitempty"`
-	FormIssue string `json:"formIssue,omitempty"`
-	Revision  string `json:"revision,omitempty"`
-	Issue     string `json:"issue,omitempty"`
-	Issuer    string `json:"issuer,omitempty"`
-	Expires   int64  `json:"expires,omitempty"`
+	Custom           bool   `json:"custom,omitempty"`
+	Deleting         bool   `json:"deleting,omitempty"`
+	CleanupDirectory string `json:"cleanupDirectory,omitempty"`
+	FormIssue        string `json:"formIssue,omitempty"`
+	Revision         string `json:"revision,omitempty"`
+	Issue            string `json:"issue,omitempty"`
+	Issuer           string `json:"issuer,omitempty"`
+	Expires          int64  `json:"expires,omitempty"`
 }
 
 func siteCertificate(s site) (*x509.Certificate, error) {
-	path := "/etc/letsencrypt/live/" + prefix + s.Domain + "/cert.pem"
+	path := certbotDir + "/live/" + prefix + s.Domain + "/cert.pem"
 	if s.Certificate != "" {
 		path = certificatePath(certificateDir, s.Certificate)
 	}
@@ -39,32 +42,47 @@ func siteCertificate(s site) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-func managedSites() ([]siteRow, error) {
+func managedSites(includeDeleting bool) ([]siteRow, error) {
 	entries, err := os.ReadDir(configDir)
 	if err != nil {
 		return nil, err
 	}
 	rows := []siteRow{}
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) || !strings.HasSuffix(entry.Name(), ".conf") {
+		name, deleting := strings.CutSuffix(entry.Name(), deletionSuffix)
+		if deleting {
+			if !includeDeleting || !strings.HasPrefix(name, ".") {
+				continue
+			}
+			name = strings.TrimPrefix(name, ".")
+		}
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".conf") {
 			continue
 		}
-		domain := strings.TrimSuffix(strings.TrimPrefix(entry.Name(), prefix), ".conf")
+		domain := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".conf")
 		if !validDomain(domain) {
 			continue
 		}
-		row := siteRow{site: site{Domain: domain}}
-		f, err := readSiteFile(configPath(domain), domain)
+		if deleting {
+			if _, err := os.Lstat(configPath(domain)); !os.IsNotExist(err) {
+				continue
+			}
+		}
+		row := siteRow{site: site{Domain: domain}, Deleting: deleting}
+		f, err := readSiteFile(filepath.Join(configDir, entry.Name()), domain)
 		if err != nil {
 			row.Issue = err.Error()
 		} else {
 			row.Revision = siteRevision(f.data)
+			if includeDeleting {
+				row.CleanupDirectory = f.cleanupDirectory()
+			}
 			row.Custom = f.custom()
 			row.site, err = f.form()
 			if err != nil {
 				row.FormIssue = err.Error()
 			}
-			if f.HTTPS && row.FormIssue == "" {
+			if !deleting && f.HTTPS && row.FormIssue == "" {
 				cert, err := siteCertificate(f.site)
 				if err != nil {
 					row.Issue = "证书读取失败，" + err.Error()
@@ -136,7 +154,7 @@ func (m *certificateManager) sitesList(w http.ResponseWriter, r *http.Request) {
 		configEditor(w, r)
 		return
 	case "list", "certificates", "logs":
-		rows, err := managedSites()
+		rows, err := managedSites(r.PathValue("section") == "list")
 		if err != nil {
 			if r.PathValue("section") == "certificates" {
 				reply["siteIssue"] = "无法读取受管网站，" + err.Error()
@@ -203,6 +221,7 @@ type siteInput struct {
 	Keepalive                             *int
 	Scope                                 string
 	Directives                            map[string]string
+	Purge                                 bool `json:"purge"`
 }
 
 // Form and preview only replace user-editable fields. TLS always comes from
@@ -241,6 +260,11 @@ func (a siteInput) loadSite() (site, []byte, error) {
 			return site{}, nil, errors.New("网站已存在")
 		}
 		if os.IsNotExist(err) {
+			if _, err := os.Lstat(siteDeletionPath(a.Domain)); err == nil {
+				return site{}, nil, errors.New("请先完成此网站的删除")
+			} else if !os.IsNotExist(err) {
+				return site{}, nil, err
+			}
 			return site{Domain: a.Domain}, nil, nil
 		}
 	}
@@ -282,7 +306,7 @@ func issue(ctx context.Context, s site, before []byte, email string) error {
 		return err
 	}
 	s.HTTPS = true
-	return changeSite(ctx, s, before, false)
+	return changeSite(ctx, s, before)
 }
 
 func (a siteInput) apply(ctx context.Context) error {
@@ -305,7 +329,7 @@ func (a siteInput) apply(ctx context.Context) error {
 	if !validDomain(a.Domain) {
 		return errors.New("请输入完整域名")
 	}
-	if a.Op == "save-config" || a.Op == "delete" {
+	if a.Op == "save-config" {
 		return a.updateFile(ctx)
 	}
 	s, old, err := a.loadSite()
@@ -314,7 +338,7 @@ func (a siteInput) apply(ctx context.Context) error {
 	}
 	switch a.Op {
 	case "create", "edit":
-		return changeSite(ctx, a.formSite(s), old, false)
+		return changeSite(ctx, a.formSite(s), old)
 	case "issue":
 		return issue(ctx, s, old, a.Email)
 	case "renew":
@@ -331,7 +355,7 @@ func (a siteInput) apply(ctx context.Context) error {
 	case "disable-https":
 		s.HTTPS = false
 		s.Certificate = ""
-		return changeSite(ctx, s, old, false)
+		return changeSite(ctx, s, old)
 	default:
 		return errors.New("不支持的网站操作")
 	}
@@ -349,12 +373,25 @@ func (a siteInput) normalizedTarget() string {
 	return target
 }
 
-func sitesAction(w http.ResponseWriter, r *http.Request) {
+func (m *certificateManager) sitesAction(w http.ResponseWriter, r *http.Request) {
 	var a siteInput
 	if !httpx.Decode(w, r, &a) {
 		return
 	}
 	a.Domain = strings.ToLower(strings.TrimSpace(a.Domain))
+	if a.Op == "delete" {
+		if !validDomain(a.Domain) {
+			httpx.Error(w, 400, "请输入完整域名")
+			return
+		}
+		warnings, err := m.deleteSite(r.Context(), a)
+		if err != nil || len(warnings) == 0 {
+			finish(w, err)
+		} else {
+			httpx.JSON(w, map[string]any{"ok": true, "warnings": warnings})
+		}
+		return
+	}
 	if a.Op == "save-global" || a.Op == "preview-global" {
 		a.globalAction(w, r)
 		return

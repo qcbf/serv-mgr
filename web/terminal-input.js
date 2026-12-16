@@ -1,7 +1,6 @@
 // xterm 6 computes the commit by diffing a shared textarea on a timer.
 // A 229 key (IME English/punctuation) can race the next composition and
-// reuse its offsets. Take ownership of IME events before xterm sees them,
-// leaving regular keys, paste, shortcuts and terminal escape sequences to it.
+// reuse its offsets. Handle IME events here and let xterm encode regular keys.
 export function bindIME(term, node) {
   const input = term.textarea
   const preview = document.createElement('span')
@@ -10,6 +9,15 @@ export function bindIME(term, node) {
   let composing = false
   let processing = false
   let committed = null
+
+  // Paste and focus changes can interrupt a preedit without compositionend.
+  // Discard unfinished text. Only a matching compositionend can send it.
+  function reset() {
+    composing = processing = false
+    committed = null
+    preview.textContent = ''
+    input.value = ''
+  }
 
   function listen(type, fn) {
     node.addEventListener(
@@ -29,6 +37,7 @@ export function bindIME(term, node) {
     preview.style.lineHeight = input.style.lineHeight
   }
   term.onRender(position)
+  listen('blur', reset)
   listen('keydown', (e) => {
     committed = null
     processing = e.keyCode === 229 || e.key === 'Process'
@@ -48,17 +57,17 @@ export function bindIME(term, node) {
   })
   listen('compositionupdate', (e) => {
     e.stopPropagation()
+    if (!composing) return
     preview.textContent = e.data
     position()
   })
   listen('compositionend', (e) => {
     e.stopPropagation()
-    composing = processing = false
-    preview.textContent = ''
-    // Empty means cancelled. Never replay stale preedit text.
+    if (!composing) return
+    reset()
+    if (!e.data) return
     committed = e.data
-    if (committed) term.input(committed, true)
-    input.value = ''
+    term.input(committed, true)
     // Some browsers send an extra insertText after compositionend.
     setTimeout(() => {
       committed = null
@@ -74,14 +83,13 @@ export function bindIME(term, node) {
       (committed !== null && e.inputType === 'insertText' && e.data === committed)
     ) {
       e.stopPropagation()
-      committed = null
-      input.value = ''
+      reset()
     } else if (processing) {
       e.stopPropagation()
       if (e.inputType === 'deleteContentBackward') term.input('\x7f', true)
       else if (e.data) term.input(e.data, true)
-      input.value = ''
-      processing = false
+      reset()
     }
   })
+  return reset
 }

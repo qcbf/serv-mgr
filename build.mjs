@@ -12,7 +12,8 @@ const names = `layout-dashboard box terminal globe settings server log-out user-
   maximize minimize panel-top key-round folder file-text download upload trash-2
   pencil square-terminal save check circle-alert power square-arrow-out-up-right
   bell sliders-horizontal circle-dot rows-3 pause play rotate-cw unplug panels-top-left
-  expand type minus swatch-book command align-left menu circle-check triangle-alert`
+  expand type minus swatch-book command align-left menu circle-check triangle-alert
+  columns-2 rows-2 arrow-left`
   .trim()
   .split(/\s+/)
 for (const name of names) {

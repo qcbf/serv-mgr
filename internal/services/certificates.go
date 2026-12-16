@@ -363,7 +363,7 @@ func (m *certificateManager) bind(ctx context.Context, id, domain string) error 
 		}
 	}
 	s.HTTPS, s.Certificate = true, id
-	return changeSite(ctx, s, old, false)
+	return changeSite(ctx, s, old)
 }
 
 func (m *certificateManager) deleteCertificate(ctx context.Context, id string) error {
@@ -381,10 +381,14 @@ func (m *certificateManager) deleteCertificate(ctx context.Context, id string) e
 			return errors.New("Nginx 仍在使用这张证书，请先更换证书或关闭网站 HTTPS")
 		}
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	return m.removeCertificate(ctx, id)
+}
+
+func (m *certificateManager) removeCertificate(ctx context.Context, id string) error {
+	if err := os.Remove(certificatePath(m.files, id)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	_, err = m.db.ExecContext(ctx, "DELETE FROM website_certificates WHERE id = ?", id)
+	_, err := m.db.ExecContext(ctx, "DELETE FROM website_certificates WHERE id = ?", id)
 	return err
 }
 
@@ -508,7 +512,7 @@ func (m *certificateManager) reloadBound(ctx context.Context, id string) error {
 	if !installed("nginx") {
 		return nil
 	}
-	sites, err := managedSites()
+	sites, err := managedSites(false)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

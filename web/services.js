@@ -237,26 +237,35 @@ function siteRows(tab, data, query) {
     ['域名', '类型', '目录 / 路径与目标', '访问协议', '操作'],
     items,
     primary('create', '创建网站', !data.status.running),
-    (s) => [
-      `<a href="${s.https ? 'https' : 'http'}://${h(s.domain)}/" target="_blank" rel="noopener noreferrer">${h(s.domain)} ↗</a>${s.issue ? note(s.issue) : ''}`,
-      ({ proxy: '反向代理', static: '静态网站', redirect: '重定向' }[s.kind] || '—') +
-        (s.custom ? '<br>' + badge('自定义', false) : ''),
-      siteTargets(s),
-      s.kind && !s.formIssue
-        ? s.https
-          ? badge('HTTPS') + (s.expires ? note(date(s.expires) + ' 到期') : '')
-          : button('enable-https', '启用 HTTPS', '', !data.status.running)
-        : '—',
-      s.kind
-        ? (s.formIssue ? '' : button('edit', '编辑')) +
-          (s.https && !s.formIssue
-            ? `<a class="svc-link" href="/sites/certificates?domain=${encodeURIComponent(s.domain)}">证书</a>`
-            : '') +
-          button('config', '配置文件') +
-          button('site-log', '日志') +
-          danger('delete')
-        : '—',
-    ],
+    (s) =>
+      s.deleting
+        ? [
+            h(s.domain),
+            badge('清理待完成', false),
+            h(s.cleanupDirectory || '—'),
+            '—',
+            danger('delete', '重试删除'),
+          ]
+        : [
+            `<a href="${s.https ? 'https' : 'http'}://${h(s.domain)}/" target="_blank" rel="noopener noreferrer">${h(s.domain)} ↗</a>${s.issue ? note(s.issue) : ''}`,
+            ({ proxy: '反向代理', static: '静态网站', redirect: '重定向' }[s.kind] || '—') +
+              (s.custom ? '<br>' + badge('自定义', false) : ''),
+            siteTargets(s),
+            s.kind && !s.formIssue
+              ? s.https
+                ? badge('HTTPS') + (s.expires ? note(date(s.expires) + ' 到期') : '')
+                : button('enable-https', '启用 HTTPS', '', !data.status.running)
+              : '—',
+            s.kind
+              ? (s.formIssue ? '' : button('edit', '编辑')) +
+                (s.https && !s.formIssue
+                  ? `<a class="svc-link" href="/sites/certificates?domain=${encodeURIComponent(s.domain)}">证书</a>`
+                  : '') +
+                button('config', '配置文件') +
+                button('site-log', '日志') +
+                danger('delete')
+              : '—',
+          ],
     '点击「创建网站」发布网页、转发请求或设置跳转。此处仅显示面板创建的网站。',
   )
 }
@@ -926,9 +935,9 @@ export async function renderServices(root, section, tab, api) {
           .join(' ')
         if (fields.pullMissing) form.querySelector('[type=submit]').textContent = '检查镜像并启动…'
       }
-      await api(base + 'action', { ...payload, ...fields })
+      const result = await api(base + 'action', { ...payload, ...fields })
       if (op === 'create') search = ''
-      if (view.isConnected) await refresh(text + '成功')
+      if (view.isConnected) await refresh([text + '成功', ...(result?.warnings || [])].join('\n'))
     }
     let title = text
     let content
@@ -939,6 +948,20 @@ export async function renderServices(root, section, tab, api) {
       return
     } else if (op === 'create' || op === 'edit') {
       editSite(view, item, api, save)
+      return
+    } else if (!docker && op === 'delete') {
+      const description = item.deleting ? '网站已下线，可继续清理剩余数据。' : '将移除网站配置并重载 Nginx。'
+      modal(
+        view,
+        '删除网站 · ' + item.domain,
+        `<p>${description}</p>
+        <label class="svc-check"><input type="checkbox" name="purge" checked>同时清理网站数据</label>
+        ${note('永久删除专用站点目录、访问及错误日志（含轮转文件），以及该域名的专用证书和续签记录。')}
+        ${item.cleanupDirectory ? `<p class="svc-muted">站点目录 <code>${h(item.cleanupDirectory)}</code></p>` : ''}`,
+        '确认删除',
+        (fields) => save({ purge: !!fields.purge }),
+        true,
+      )
       return
     } else if (op === 'pull') {
       content =
@@ -957,7 +980,6 @@ export async function renderServices(root, section, tab, api) {
         'delete-volume': '卷内数据将永久删除，此操作无法撤销。请确认已有备份。',
         'delete-network': '将删除此网络。仍在使用的网络无法移除。',
         remove: '容器内未持久化的数据将被删除，挂载的存储卷保留。',
-        delete: '将移除网站配置并重载 Nginx，站点目录、日志及证书会保留。',
         reload: '将检查所有配置。校验通过后重载 Nginx。',
         test: '执行 nginx -t 检查本机所有 Nginx 配置。',
         stop: '容器停止期间将无法提供服务。',

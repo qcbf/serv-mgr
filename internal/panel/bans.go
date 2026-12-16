@@ -64,7 +64,7 @@ func (a *App) loadBans(reset bool) error {
 	return rows.Err()
 }
 
-func (a *App) saveConfig(ctx context.Context, data []byte, clearBans bool) error {
+func (a *App) saveConfig(ctx context.Context, data []byte, clearBans bool, renewing *session, expiry int64) error {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -75,6 +75,11 @@ func (a *App) saveConfig(ctx context.Context, data []byte, clearBans bool) error
 	}
 	if clearBans {
 		if _, err := tx.Exec("DELETE FROM login_bans"); err != nil {
+			return err
+		}
+	}
+	if renewing != nil {
+		if _, err := tx.Exec("UPDATE panel_sessions SET expires=? WHERE id=?", expiry, renewing.id); err != nil {
 			return err
 		}
 	}

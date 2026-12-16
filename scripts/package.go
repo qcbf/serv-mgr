@@ -3,6 +3,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -85,6 +86,11 @@ func build() error {
 
 func writeArchive() error {
 	const archive = "dist/serv-mgr-linux-amd64.zip"
+	const screenshotDir = "docs/screenshots/"
+	screenshots, err := filepath.Glob(screenshotDir + "*.png")
+	if err != nil {
+		return err
+	}
 	file, err := os.Create(archive)
 	if err != nil {
 		return err
@@ -92,7 +98,8 @@ func writeArchive() error {
 	defer file.Close()
 	h := sha256.New()
 	w := zip.NewWriter(io.MultiWriter(file, h))
-	for _, path := range []string{"dist/serv-mgr", "deploy/serv-mgr.service", "deploy/nginx-panel.conf.example", "LICENSE", "README.md"} {
+	files := []string{"dist/serv-mgr", "deploy/serv-mgr.service", "deploy/nginx-panel.conf.example", "LICENSE", "README.md"}
+	for _, path := range append(files, screenshots...) {
 		src, err := os.Open(path)
 		if err != nil {
 			return err
@@ -105,7 +112,18 @@ func writeArchive() error {
 		}
 		entry, err := w.CreateHeader(header)
 		if err == nil {
-			_, err = io.Copy(entry, src)
+			if path == "README.md" {
+				var readme []byte
+				readme, err = io.ReadAll(src)
+				if err == nil {
+					// The updater accepts only root-level files, so ZIP image links use basenames.
+					readme = bytes.ReplaceAll(readme, []byte("]("+screenshotDir), []byte("]("))
+					readme = bytes.ReplaceAll(readme, []byte(`src="`+screenshotDir), []byte(`src="`))
+					_, err = entry.Write(readme)
+				}
+			} else {
+				_, err = io.Copy(entry, src)
+			}
 		}
 		closeErr := src.Close()
 		if err != nil {

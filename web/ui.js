@@ -21,12 +21,37 @@ export function toast(msg, type) {
   $('#toasts').append(el)
   setTimeout(() => el.remove(), type === 'error' ? 6000 : 3000)
 }
+export async function writeClipboardText(text) {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {}
+  }
+  // The browser's copy command is also available on plain HTTP during a user gesture.
+  const focused = document.activeElement
+  const container = focused?.closest('dialog[open]') || document.fullscreenElement || document.body
+  const input = document.createElement('textarea')
+  input.value = text
+  input.readOnly = true
+  input.tabIndex = -1
+  input.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none'
+  container.append(input)
+  try {
+    input.focus({ preventScroll: true })
+    input.select()
+    if (!document.execCommand('copy')) throw Error('请手动选择并复制')
+  } finally {
+    input.remove()
+    focused?.focus({ preventScroll: true })
+  }
+}
 export function modal(title, body, action, submit, cls = 'primary') {
   const d = document.createElement('dialog')
   d.className = 'popup'
   d.innerHTML = `<form><div class="between"><h2>${esc(title)}</h2><button type="button" class="bare close" aria-label="关闭">${icon('x')}</button></div>
  <div class="popup-body">${body}</div><div class="row popup-actions"><button class="close" type="button">取消</button><button class="${cls}">${esc(action)}</button></div></form>`
-  document.body.append(d)
+  ;(document.fullscreenElement || document.body).append(d)
   d.onclose = () => d.remove()
   $$('.close', d).forEach((el) => (el.onclick = () => d.close()))
   $('form', d).onsubmit = async (e) => {

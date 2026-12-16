@@ -23,6 +23,7 @@ const (
 	challenges    = "/var/lib/serv-mgr-acme"
 	logDir        = "/var/log/nginx/"
 	prefix        = "serv-mgr-"
+	certbotDir    = "/etc/letsencrypt"
 	marker        = "# serv-mgr v1 "
 	maxConfigSize = 128 << 10
 )
@@ -190,7 +191,7 @@ func (s site) render() ([]byte, error) {
 	if s.HTTPS {
 		fmt.Fprintf(&b, "    location / { return 308 https://%s$request_uri; }\n}\n", s.Domain)
 		head("443 ssl")
-		dir := "/etc/letsencrypt/live/" + prefix + s.Domain
+		dir := certbotDir + "/live/" + prefix + s.Domain
 		cert, key := dir+"/fullchain.pem", dir+"/privkey.pem"
 		if s.Certificate != "" {
 			cert = filepath.ToSlash(certificatePath(certificateDir, s.Certificate))
@@ -360,29 +361,22 @@ func ensureRoot(path string) error {
 	return root.Close()
 }
 
-func changeSite(ctx context.Context, s site, old []byte, remove bool) error {
-	var next []byte
-	domain := s.Domain
-	if !remove {
-		data, err := renderChange(s, old)
-		if err != nil {
+func changeSite(ctx context.Context, s site, old []byte) error {
+	next, err := renderChange(s, old)
+	if err != nil {
+		return err
+	}
+	if old == nil {
+		if err := os.MkdirAll(configDir, 0755); err != nil {
 			return err
 		}
-		if old == nil {
-			if err := os.MkdirAll(configDir, 0755); err != nil {
-				return err
-			}
-		}
-		if s.Kind == "static" {
-			if err := ensureRoot(s.Target); err != nil {
-				return err
-			}
-		}
-		next = data
-	} else {
-		domain = ""
 	}
-	return commitConfig(configPath(s.Domain), old, next, func() error { return checkAndReload(ctx, domain) })
+	if s.Kind == "static" {
+		if err := ensureRoot(s.Target); err != nil {
+			return err
+		}
+	}
+	return commitConfig(configPath(s.Domain), old, next, func() error { return checkAndReload(ctx, s.Domain) })
 }
 
 func logLines(value string) (int, error) {

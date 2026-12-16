@@ -3,6 +3,7 @@
 @import './system.css';
 @import './system-cleanup.css';
 @import './terminal.css';
+@import './terminal-tmux.css';
 @import './daemon.css';
 @import '@xterm/xterm/css/xterm.css';
 

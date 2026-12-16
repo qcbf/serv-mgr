@@ -47,6 +47,11 @@ main.has-terminal {
   padding: 0 6px;
   border-radius: 7px;
 }
+.term-label button span {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .term-label.chosen {
   background: #e4ebf4;
   color: #3c5779;
@@ -61,6 +66,19 @@ main.has-terminal {
   font-size: 12px;
   min-height: 25px;
   padding: 4px 7px;
+}
+.term-workspace {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+.term-console {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 .term-stage {
   flex: 1;
@@ -138,6 +156,71 @@ main.has-terminal {
   white-space: nowrap;
   margin-inline: 5px;
 }
+.term-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 6;
+  width: max-content;
+  min-width: 148px;
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  box-shadow: 0 4px 16px #1b263644;
+}
+.term-menu button.bare {
+  width: 100%;
+  justify-content: flex-start;
+  padding-inline: 9px;
+}
+.term-menu button:focus-visible {
+  outline-offset: -2px;
+}
+.term-transfer-path,
+.term-transfer-status {
+  overflow-wrap: anywhere;
+}
+.term-transfer-path {
+  margin: 0 0 12px;
+}
+.term-transfer-files {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  max-height: min(37dvh, 20rem);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.term-transfer-files li + li {
+  border-top: 1px solid var(--border);
+}
+.term-transfer-files a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  text-decoration: none;
+}
+.term-transfer-files a:hover,
+.term-transfer-files a:focus-visible {
+  background: #f4f5f7;
+}
+.term-transfer-files a:focus-visible {
+  outline-offset: -2px;
+}
+.term-transfer-files small,
+.term-transfer-files svg {
+  flex-shrink: 0;
+}
+.term-transfer-files span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 890px) {
   .terminal-shell {
     height: calc(100dvh - 140px);
@@ -152,10 +235,14 @@ main.has-terminal {
     padding: 5px 6px;
   }
   #term-tabs {
-    max-width: calc(100% - 92px);
+    max-width: calc(100% - 103px);
+  }
+  .term-workspace {
+    grid-template-columns: minmax(0, 1fr);
   }
   .term-tools {
     flex-basis: 100%;
+    flex-wrap: wrap;
     justify-content: space-around;
   }
   .term-node {

@@ -120,12 +120,6 @@ func (a siteInput) updateFile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a.Op == "delete" {
-		if (f.custom() || a.Revision != "") && a.Revision != siteRevision(f.data) {
-			return errSiteChanged
-		}
-		return changeSite(ctx, f.site, f.data, true)
-	}
 	next, err := f.edited(a.Content, a.Revision)
 	if err != nil {
 		return err

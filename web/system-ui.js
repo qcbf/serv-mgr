@@ -1,4 +1,4 @@
-import { icon, esc, toast } from './ui.js'
+import { icon, esc, toast, writeClipboardText } from './ui.js'
 export const html = (s) => esc(String(s ?? ''))
 export const action = (k, label, cls = '', extra = '') =>
   `<button type="button" data-cmd="${k}" class="${cls}" ${extra}>${label}</button>`
@@ -18,21 +18,6 @@ export const selectOptions = (items, selected) =>
 
 export async function copyText(text) {
   if (!text) throw Error('没有可复制的内容')
-  if (navigator.clipboard) {
-    try {
-      await navigator.clipboard.writeText(text)
-      toast('已复制')
-      return
-    } catch {}
-  }
-  const input = document.createElement('textarea')
-  input.value = text
-  document.body.append(input)
-  input.select()
-  try {
-    if (!document.execCommand('copy')) throw Error('请手动选择并复制')
-    toast('已复制')
-  } finally {
-    input.remove()
-  }
+  await writeClipboardText(text)
+  toast('已复制')
 }

@@ -102,6 +102,8 @@ try {
   await assertEventually(() => frames.join('').includes('PTY_OK'))
   await checkShiftEnter(other, sent)
   await checkIME(other, sent, frames)
+  await checkTerminalClipboard(other, sent, frames)
+  await checkTerminalFiles(other)
   await other.click('#term-search')
   await other.locator('.term-find input').fill('PTY_OK')
   await other.click('#term-next')
@@ -114,6 +116,7 @@ try {
   await other.waitForSelector('#term-state.connected')
   assert.equal(await other.locator('.term-label').count(), 2)
   await other.screenshot({ path: path + 'terminal.png', fullPage: true })
+  await checkTmux(other)
   await other.setViewportSize({ width: 375, height: 812 })
   await other.click('#term-draft')
   assert(await other.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -296,13 +299,134 @@ async function assertEventually(fn) {
   throw Error('expected PTY response')
 }
 
+async function checkTerminalFiles(page) {
+  const directory = '/tmp/serv-mgr transfer-' + Date.now().toString(36)
+  const filename = '状态 & 数据.bin'
+  const payload = Buffer.from([0, 13, 10, 255, 42])
+  const shell = page.locator('.term-node:not([hidden])')
+  const dialog = page.locator('dialog[open]')
+  async function command(value, marker) {
+    await shell.locator('.xterm-helper-textarea').focus()
+    await page.keyboard.type(value)
+    await page.keyboard.press('Enter')
+    await shell.locator('.xterm-rows').getByText(marker, { exact: true }).waitFor()
+  }
+  async function fromMenu(name) {
+    await shell.locator('.xterm-screen').click({ button: 'right', position: { x: 40, y: 40 } })
+    await page.getByRole('menuitem', { name, exact: true }).click()
+  }
+  async function selectFile(buffer) {
+    await dialog.getByText(directory, { exact: true }).waitFor()
+    await dialog
+      .locator('input[type=file]')
+      .setInputFiles({ name: filename, mimeType: 'application/octet-stream', buffer })
+    await dialog.getByRole('button', { name: '上传', exact: true }).click()
+  }
+  await command(
+    `mkdir -p '${directory}/nested' && cd '${directory}' && ln -s missing shortcut && printf 'FILES_%s\\n' READY`,
+    'FILES_READY',
+  )
+  await command(`sh -c 'cd /; printf "AGENT_%s\\n" READY; sleep 60'`, 'AGENT_READY')
+  await page.click('#term-upload')
+  await selectFile(payload)
+  await dialog.waitFor({ state: 'hidden' })
+  await fromMenu('上传文件')
+  await selectFile(Buffer.from('duplicate'))
+  await dialog
+    .getByRole('status')
+    .getByText(/已有同名文件/)
+    .waitFor()
+  await page.keyboard.press('Escape')
+  await fromMenu('下载文件')
+  await dialog.getByText(directory, { exact: true }).waitFor()
+  const file = dialog.getByRole('link', { name: filename })
+  await file.waitFor()
+  assert.equal(await dialog.getByRole('link').count(), 1)
+  const [download] = await Promise.all([page.waitForEvent('download'), file.click()])
+  assert.equal(download.suggestedFilename(), filename)
+  assert.deepEqual(readFileSync(await download.path()), payload)
+  await page.keyboard.press('Escape')
+  await page.click('#term-download')
+  await dialog.getByText(directory, { exact: true }).waitFor()
+  await dialog.getByRole('searchbox').fill('不存在的文件')
+  await dialog.getByRole('button', { name: '搜索', exact: true }).click()
+  await dialog.getByText('没有可下载的文件', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await shell.locator('.xterm-helper-textarea').focus()
+  await page.keyboard.press('Control+c')
+  console.log('Terminal file transfer from toolbar and context menu passed')
+}
+
+async function checkTmux(page) {
+  const endpoint = '/api/terminal/tmux'
+  const manager = page.locator('#term-tmux-manager')
+  const quick = page.locator('.tmux-quick')
+  const op = (name, region = manager) => region.locator(`button[data-tmux-op="${name}"]`)
+  const dialog = page.locator('dialog[open]')
+  const submit = () => dialog.locator('.popup-actions button').last().click()
+  const { installed } = await (await page.request.get(endpoint)).json()
+  await page.click('#term-tmux')
+  if (!installed) {
+    await manager.getByText('主机尚未安装 tmux。').waitFor()
+    await op('close').click()
+    return
+  }
+  const name = 'ui-' + Date.now().toString(36)
+  await op('new-session').click()
+  await dialog.locator('[name=name]').fill(name)
+  await submit()
+  await dialog.waitFor({ state: 'hidden' })
+  await quick.waitFor()
+  assert.match(await page.locator('.term-label.chosen').innerText(), new RegExp(name))
+  await op('new-window', quick).click()
+  await dialog.locator('[name=name]').fill('构建日志')
+  await submit()
+  await dialog.waitFor({ state: 'hidden' })
+  await quick.getByRole('button', { name: /构建日志/ }).waitFor()
+  await op('split-h', quick).click()
+  const panes = manager.locator('.tmux-pane-map button')
+  await panes.nth(1).waitFor()
+  await op('zoom-pane').click()
+  await manager.getByRole('button', { name: '恢复大小' }).waitFor()
+  assert.equal(await panes.count(), 1)
+  await op('zoom-pane').click()
+  await panes.nth(1).waitFor()
+  const shell = page.locator('.term-node:not([hidden])')
+  await shell.locator('.xterm-helper-textarea').focus()
+  await page.keyboard.type("cd /tmp && printf 'TMUX_%s\\n' KEPT")
+  await page.keyboard.press('Enter')
+  await shell.getByText(/TMUX_KEPT/).waitFor()
+  await page.click('#term-download')
+  await dialog.getByText('/tmp', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await op('detach').click()
+  await quick.waitFor({ state: 'hidden' })
+  const session = op('browse-session').filter({ hasText: name })
+  await session.getByText('已分离').waitFor()
+  await op('attach').click()
+  await quick.waitFor()
+  await op('capture-pane').click()
+  assert.match(await dialog.locator('textarea').inputValue(), /TMUX_KEPT/)
+  await page.keyboard.press('Escape')
+  await op('kill-session').click()
+  await submit()
+  await session.waitFor({ state: 'detached' })
+  await page.locator('#term-reconnect').waitFor()
+  await op('close').click()
+  await page.locator('.term-label.chosen button[aria-label="关闭此终端"]').click()
+  await page.waitForSelector('#term-state.connected')
+  console.log('tmux window and pane controls, detach, and session recovery passed')
+}
+
+function terminalKeys(sent, start) {
+  // A prompt's cursor position report can arrive between any two keystrokes.
+  return Buffer.concat(sent.slice(start))
+    .toString()
+    .replace(/\x1b\[\d+;\d+R/g, '')
+}
+
 async function checkShiftEnter(page, sent) {
   const rows = page.locator('.xterm-rows')
-  // Ignore cursor position reports requested by the shell prompt.
-  const keysSince = (start) =>
-    Buffer.concat(sent.slice(start))
-      .toString()
-      .replace(/\x1b\[\d+;\d+R/g, '')
   // Request the same mode as Pi and inspect what the raw PTY receives.
   await page.keyboard.type(
     String.raw`saved=$(stty -g); stty raw -echo; printf '\033[>4;2m\r\nKEYS_%s\r\n' READY; ` +
@@ -313,18 +437,26 @@ async function checkShiftEnter(page, sent) {
   const start = sent.length
   const shiftedEnter = '\x1b[27;2;13~'
   await page.keyboard.press('Shift+Enter')
-  await assertEventually(() => keysSince(start))
-  assert.equal(keysSince(start), shiftedEnter)
+  await assertEventually(() => terminalKeys(sent, start))
+  assert.equal(terminalKeys(sent, start), shiftedEnter)
 
   await page.keyboard.press('Enter')
   await rows.getByText('KEYS_DONE', { exact: true }).waitFor()
   assert.match(await rows.innerText(), /1b 5b 32 37 3b 32 3b 31 33 7e 0d/)
-  assert.equal(keysSince(start), shiftedEnter + '\r')
+  assert.equal(terminalKeys(sent, start), shiftedEnter + '\r')
 
   const reset = sent.length
   await page.keyboard.press('Shift+Enter')
-  await assertEventually(() => keysSince(reset))
-  assert.equal(keysSince(reset), '\r')
+  await assertEventually(() => terminalKeys(sent, reset))
+  assert.equal(terminalKeys(sent, reset), '\r')
+}
+
+async function preedit(cdp, text) {
+  await cdp.send('Input.imeSetComposition', {
+    text,
+    selectionStart: text.length,
+    selectionEnd: text.length,
+  })
 }
 
 async function checkIME(page, sent, frames) {
@@ -334,13 +466,9 @@ async function checkIME(page, sent, frames) {
   // Real Chromium preedit/replacement, followed by IME direct input and a
   // cancelled preedit. Check wire bytes as well as the resulting PTY output.
   const compose = async (text, result) => {
-    await cdp.send('Input.imeSetComposition', {
-      text,
-      selectionStart: text.length,
-      selectionEnd: text.length,
-    })
+    await preedit(cdp, text)
     if (result) await cdp.send('Input.insertText', { text: result })
-    else await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 })
+    else await preedit(cdp, '')
   }
   await compose('abc', 'abc')
   await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Process', windowsVirtualKeyCode: 229 })
@@ -351,8 +479,8 @@ async function checkIME(page, sent, frames) {
   await compose('nihao', '你好')
   await page.keyboard.type("'")
   await page.keyboard.press('Enter')
-  await assertEventually(() => Buffer.concat(sent.slice(start)).toString().endsWith('\r'))
-  assert.equal(Buffer.concat(sent.slice(start)).toString(), "printf 'MIX_%s\\n' 'abce中文你好'\r")
+  await assertEventually(() => terminalKeys(sent, start).endsWith('\r'))
+  assert.equal(terminalKeys(sent, start), "printf 'MIX_%s\\n' 'abce中文你好'\r")
   await assertEventually(() => frames.join('').includes('MIX_abce中文你好'))
   await page.click('#term-draft')
   await page.fill('.term-draft input', 'echo 插入')
@@ -363,6 +491,79 @@ async function checkIME(page, sent, frames) {
   await cdp.detach()
 }
 
+async function checkTerminalClipboard(page, sent, frames) {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  const screen = page.locator('.xterm-screen')
+  const menu = page.getByRole('menu', { name: '终端操作' })
+  const copy = menu.getByRole('menuitem', { name: '复制' })
+  const text = 'Pi 自动复制\n第二行'
+  const encoded = Buffer.from(text).toString('base64')
+  const pasted = '\x1b[200~CLIP_PASTE\r第二行\x1b[201~'
+  const expected = pasted + pasted + '中文x' + pasted + '\x03'
+  // Match Pi's mouse mode and OSC 52. Read bracketed pastes in raw mode
+  // so the shell cannot interpret the escapes, newlines or Ctrl+C.
+  await page.keyboard.type(
+    String.raw`saved=$(stty -g); stty raw -echo; printf '\033[?1002h\033[?1006h\r\nCLIP_%s\r\n' DRAG; ` +
+      String.raw`while IFS= read -r -n 1 key; do [ "$key" = m ] && break; done; ` +
+      String.raw`printf '\033[?2004h\033]52;c;%s\007' '${encoded}'; ` +
+      String.raw`dd bs=1 count=${Buffer.byteLength(expected)} 2>/dev/null | od -An -v -tx1 | tr -d ' \n'; ` +
+      String.raw`stty "$saved"; printf '\033[?2004l\033[?1002l\033[?1006l\r\nCLIP_%s\n' READY`,
+  )
+  await page.keyboard.press('Enter')
+  const marker = page.locator('.xterm-rows').getByText('CLIP_DRAG', { exact: true })
+  await marker.waitFor()
+  const { x, y, height } = await marker.boundingBox()
+  await page.mouse.move(x + 3, y + height / 2)
+  await page.mouse.down()
+  await page.mouse.move(x + 70, y + height / 2, { steps: 4 })
+  await page.mouse.up()
+  await page.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, text)
+
+  const beforeMenu = sent.length
+  await screen.click({ button: 'right' })
+  await copy.waitFor()
+  assert(await copy.isEnabled())
+  assert.doesNotMatch(Buffer.concat(sent.slice(beforeMenu)).toString(), /\x1b\[<(2|34);/)
+  await page.evaluate(() => navigator.clipboard.writeText('temporary value'))
+  await copy.click()
+  await page.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, text)
+
+  const cdp = await page.context().newCDPSession(page)
+  const input = page.locator('.xterm-helper-textarea')
+  const start = sent.length
+  const keys = () => terminalKeys(sent, start)
+  await page.evaluate(() => navigator.clipboard.writeText('CLIP_PASTE\n第二行'))
+  await screen.click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: '粘贴' }).click()
+  await assertEventually(() => keys().includes(pasted))
+
+  // Keep focus throughout. A blur clears xterm's textarea and masks a native paste
+  // left in the IME buffer, which can suppress Chromium's next compositionend.
+  await page.keyboard.press('Control+Shift+v')
+  assert.equal(await input.inputValue(), '')
+  await preedit(cdp, 'zhongwen')
+  assert.equal(await input.inputValue(), 'zhongwen')
+  await cdp.send('Input.insertText', { text: '中文' })
+  await page.keyboard.type('x')
+
+  // A paste may itself interrupt an unfinished composition.
+  await preedit(cdp, 'cancel')
+  await page.keyboard.press('Control+Shift+v')
+  assert.equal(await page.locator('.term-composition').textContent(), '')
+  await page.keyboard.press('Control+c')
+  await assertEventually(() => keys().endsWith('\x03'))
+  assert.equal(keys(), expected)
+  await cdp.detach()
+  await assertEventually(() => frames.join('').includes('\nCLIP_READY'))
+  assert(frames.join('').includes(Buffer.from(expected).toString('hex')))
+
+  await page.keyboard.press('Shift+F10')
+  await menu.getByRole('menuitem', { name: '全选' }).click()
+  await page.keyboard.press('Control+Shift+c')
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('CLIP_READY'))
+  console.log('OSC 52, context menu, bracketed paste, Chinese IME after paste and Ctrl+C passed')
+}
+
 // The disposable UI instance need not run Nginx. Exercise the real dialogs
 // and inspect their requests without writing any host configuration.
 async function checkSiteEditor(page) {
@@ -370,6 +571,8 @@ async function checkSiteEditor(page) {
   const generated = 'server {\n    listen 80;\n    server_name demo.test;\n}\n'
   let content = generated,
     https = false,
+    deleting = false,
+    deleted = false,
     sent
   const sites = '**/api/sites/**'
   await page.route(sites, async (route) => {
@@ -379,17 +582,20 @@ async function checkSiteEditor(page) {
       return route.fulfill({
         json: {
           status: { installed: true, running: true },
-          items: [
-            {
-              domain,
-              kind: 'proxy',
-              target: 'http://localhost:8080',
-              revision: 'v1',
-              custom: content !== generated,
-              https,
-              expires: https ? 2000000000 : undefined,
-            },
-          ],
+          items: deleted
+            ? []
+            : [
+                {
+                  domain,
+                  kind: 'proxy',
+                  target: 'http://localhost:8080',
+                  revision: 'v1',
+                  custom: content !== generated,
+                  deleting,
+                  https,
+                  expires: https ? 2000000000 : undefined,
+                },
+              ],
         },
       })
     if (section === 'config')
@@ -411,6 +617,10 @@ async function checkSiteEditor(page) {
         })
       if (sent.op === 'preview') return route.fulfill({ json: { content: generated } })
       if (sent.op === 'save-config') content = sent.content
+      if (sent.op === 'delete' && sent.purge) {
+        deleted = true
+        return route.fulfill({ json: { ok: true, warnings: ['共享证书已保留。'] } })
+      }
       return route.fulfill({ json: { ok: true } })
     }
     await route.abort()
@@ -483,6 +693,24 @@ async function checkSiteEditor(page) {
     await editor.waitFor({ state: 'detached' })
     assert.equal(sent.op, 'save-global')
     assert.equal(sent.revision, 'g1')
+
+    const purge = page.getByRole('checkbox', { name: '同时清理网站数据' })
+    const confirm = page.getByRole('button', { name: '确认删除' })
+    const dialog = page.getByRole('dialog', { name: '删除网站 · ' + domain })
+    await page.click('[data-op=delete]')
+    assert(await purge.isChecked())
+    await purge.uncheck()
+    await confirm.click()
+    await dialog.waitFor({ state: 'detached' })
+    assert.deepEqual(sent, { op: 'delete', domain, revision: 'v1', purge: false })
+
+    deleting = true
+    await page.getByRole('button', { name: '刷新', exact: true }).click()
+    await page.getByRole('button', { name: '重试删除', exact: true }).click()
+    assert(await purge.isChecked())
+    await confirm.click()
+    await page.getByRole('status').filter({ hasText: '共享证书已保留' }).waitFor()
+    assert.deepEqual(sent, { op: 'delete', domain, revision: 'v1', purge: true })
   } finally {
     await page.unroute(sites)
     await page.setViewportSize({ width: 1366, height: 800 })

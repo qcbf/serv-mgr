@@ -18,7 +18,7 @@ const actions = {
   disable: ['关闭自启', '下次开机不再自动启动。当前服务的异常重启策略保持不变。', 'power', ''],
   takeover: [
     '立即接管',
-    '将关闭当前面板和所有 Web 终端，再通过 systemd 启动。保存的端口和监听设置会生效，需要重新登录。',
+    '将通过 systemd 重新启动面板，Web 终端会断开，保存的端口和监听设置会生效。',
     'play',
     'primary',
   ],
@@ -97,9 +97,9 @@ function view(s) {
  </div>`
 }
 
-async function reconnect(root, updating = false) {
+async function reconnect(root, instance, updating = false) {
   const title = updating ? '程序已替换，正在等待面板重启' : '等待 systemd 启动面板'
-  root.innerHTML = `<section class="card pad stack"><h2>${title}</h2><p role="status">正在恢复连接。启动后需要重新登录。</p>
+  root.innerHTML = `<section class="card pad stack"><h2>${title}</h2><p role="status">正在恢复连接。</p>
  <p>若更改过面板端口或监听地址，请使用新地址访问。</p><div><a class="btn" href="${esc(location.pathname)}">重新连接</a></div></section>`
   const status = $('[role=status]', root)
   let lastError
@@ -107,11 +107,11 @@ async function reconnect(root, updating = false) {
     await new Promise((resolve) => setTimeout(resolve, 1000))
     try {
       const session = await request('/api/session', { signal: AbortSignal.timeout(2500) })
-      if (session.authenticated === false) {
+      if (typeof session?.authenticated === 'boolean' && session.instance !== instance) {
         location.reload()
         return
       }
-      lastError = '原会话仍然有效，面板可能尚未退出。'
+      lastError = '还在等待面板重启。'
     } catch (err) {
       lastError = err.message
     }
@@ -134,7 +134,7 @@ export async function renderUpdate(root, api) {
  <hr>
  <div><h2>${icon('upload', 16)}本地更新</h2>
  <p>请选择来源可信、与当前平台匹配的 ZIP 包（最大 ${limit}）。更新仅替换面板程序，保留数据和配置。</p></div>
- <div class="notice">${info.supported ? '请先确认 systemd 或 Docker 已开启自动重启。更新会断开所有终端和登录会话。' : '本地更新仅支持 Linux。'}</div>
+ <div class="notice">${info.supported ? '请先确认 systemd 或 Docker 已开启自动重启。更新期间 Web 终端会断开。' : '本地更新仅支持 Linux。'}</div>
  <div class="row actions" ${info.supported ? '' : 'hidden'}>
  <input type="file" hidden accept=".zip,application/zip" id="update-file">
  <button id="update-pick">${icon('folder', 15)}选择 ZIP 包</button>
@@ -168,9 +168,10 @@ export async function renderUpdate(root, api) {
     pick.disabled = submit.disabled = true
     message(`正在上传并校验 ${file.name}（${bytes(file.size)}），请勿关闭页面…`)
     try {
+      const { instance } = await api('/api/session')
       const result = await api('/api/update?confirm=1', file)
       if (!result?.restarting) throw Error('未收到重启确认，请刷新页面检查版本后再决定是否重试。')
-      await reconnect(root, true)
+      await reconnect(root, instance, true)
     } catch (err) {
       const hint =
         err.status === 413
@@ -191,9 +192,10 @@ export async function renderDaemon(root, api) {
     const el = $$('button', panel)
     el.forEach((b) => (b.disabled = true))
     try {
+      const instance = action === 'takeover' ? (await api('/api/session')).instance : undefined
       const s = await api('/api/daemon', action ? { action, confirm: true } : undefined)
       if (s.switching) {
-        await reconnect(panel)
+        await reconnect(panel, instance)
         return
       }
       panel.innerHTML = view(s)
