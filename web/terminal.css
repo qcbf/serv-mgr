@@ -72,6 +72,29 @@ main.has-terminal {
   position: absolute;
   inset: 8px 6px 4px 10px;
 }
+.term-composition {
+  position: absolute;
+  white-space: pre;
+  color: #fff;
+  background: #263b59;
+  border-bottom: 1px solid #aac7ff;
+  pointer-events: none;
+  z-index: 4;
+}
+.term-composition:empty {
+  display: none;
+}
+.term-draft {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.term-draft input {
+  flex: 1;
+  min-width: 0;
+  font-family: Consolas, Menlo, monospace;
+}
 .term-keys {
   gap: 6px;
   overflow: auto;
@@ -106,6 +129,14 @@ main.has-terminal {
   border-radius: 8px;
   z-index: 5;
   max-width: 94%;
+}
+.term-find input {
+  min-width: 0;
+}
+.term-find small {
+  color: var(--muted);
+  white-space: nowrap;
+  margin-inline: 5px;
 }
 @media (max-width: 890px) {
   .terminal-shell {

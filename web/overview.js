@@ -3,7 +3,6 @@ import { graph, charts, smallChart, palette } from './chart.js'
 import { unzipSync } from 'fflate'
 
 async function readHistory(res) {
-  if (res.headers.get('Content-Type') !== 'application/zip') return res.json()
   const files = unzipSync(new Uint8Array(await res.arrayBuffer()), {
     filter: ({ name, originalSize }) => name === 'history.json' && originalSize <= 1024 * 1024,
   })

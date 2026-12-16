@@ -1,8 +1,7 @@
-const h = (value) =>
-  String(value ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  )
+import { esc as h, toast } from './ui.js'
+import { field, modal, note, options } from './service-dialog.js'
+import { editSite, editConfig, siteRules } from './site-editor.js'
+
 const date = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString('zh-CN') : '—')
 const size = (bytes) =>
   bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(2) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB'
@@ -13,19 +12,50 @@ const button = (op, text, style = '', disabled = false) =>
 const primary = (op, text, disabled) => button(op, text, 'svc-primary', disabled)
 const danger = (op, text = '删除') => button(op, text, 'svc-danger')
 const badge = (value, ok = true) => `<span class="svc-badge ${ok ? 'svc-on' : ''}">${h(value)}</span>`
-const note = (text) => `<div class="svc-muted">${h(text)}</div>`
-const options = (values, selected) =>
-  values
-    .map(
-      ([value, label]) =>
-        `<option value="${h(value)}" ${value === selected ? 'selected' : ''}>${h(label)}</option>`,
-    )
-    .join('')
-const field = (label, key, placeholder, value = '', attrs = 'required') =>
-  `<label>${label}<input name="${key}" placeholder="${h(placeholder)}" value="${h(value)}" ${attrs}></label>`
 const textArea = (label, key, placeholder) =>
   `<label>${label}<textarea name="${key}" rows="2" placeholder="${h(placeholder)}"></textarea></label>`
 const logBox = (data) => `<pre class="svc-log" tabindex="0">${h(data || '暂无日志')}</pre>`
+const logKinds = [
+  ['access', '访问日志'],
+  ['error', '错误日志'],
+]
+const logFilter =
+  '<input type="search" data-filter aria-label="筛选日志" placeholder="按关键词筛选">' +
+  '<span class="svc-muted" data-count></span><button type="button" class="svc-btn" data-export>下载筛选结果</button>'
+const logLength = (value = '200') =>
+  `<select aria-label="读取行数" name="tail">${options(
+    ['50', '200', '500', '1000'].map((n) => [n, '最近 ' + n + ' 行']),
+    value || '200',
+  )}</select>`
+
+function filterLog(root, data) {
+  const filter = root.querySelector('[data-filter]')
+  const pre = root.querySelector('pre')
+  const download = root.querySelector('[data-export]')
+  const count = root.querySelector('[data-count]')
+  filter.oninput = () => {
+    const key = filter.value.trim().toLowerCase()
+    const result =
+      key && data
+        ? data
+            .split('\n')
+            .filter((line) => line.toLowerCase().includes(key))
+            .join('\n')
+        : data
+    pre.textContent = result || (key && data ? '没有匹配的日志' : '暂无日志')
+    count.textContent = (result ? result.trimEnd().split('\n').length : 0) + ' 行'
+    download.disabled = !result
+    download.onclick = () => {
+      const a = document.createElement('a')
+      a.download = 'serv-mgr-' + Date.now() + '.log'
+      a.href = URL.createObjectURL(new Blob([result], { type: 'text/plain;charset=utf-8' }))
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    }
+    pre.scrollTop = pre.scrollHeight
+  }
+  filter.oninput()
+}
 const states = {
   running: '运行中',
   exited: '已退出',
@@ -47,7 +77,7 @@ function installView(docker, status) {
   const app = docker ? 'Docker' : 'Nginx'
   const intro = docker
     ? '安装后可以拉取镜像、运行容器、查看日志，管理本机存储卷和网络。'
-    : '安装后可以创建静态网站或反向代理，查看访问日志，并通过 Certbot 申请和续签证书。'
+    : '安装后可以创建静态网站、反向代理或重定向，编辑配置、绑定证书和查看日志。'
   return `<div class="svc-card svc-empty">
     ${serviceIcon(docker)}
     <h2>尚未安装 ${app}</h2>
@@ -58,7 +88,7 @@ function installView(docker, status) {
   </div>`
 }
 
-function table(title, headers, items, controls, cells, empty) {
+function table(title, headers, items, controls, cells, empty, searchable = true) {
   const rows = items
     .map(
       (item, i) =>
@@ -72,7 +102,7 @@ function table(title, headers, items, controls, cells, empty) {
     .join('')
   return `<div class="svc-card"><div class="svc-bar">
     <h3>${title}<span class="svc-count">${items.length}</span></h3>
-    <div class="svc-ops">${items.length ? '<input type="search" aria-label="搜索当前列表" placeholder="搜索当前列表">' : ''}${controls}</div>
+    <div class="svc-ops">${searchable && items.length ? '<input type="search" aria-label="搜索当前列表" placeholder="搜索当前列表">' : ''}${controls}</div>
     </div><div class="svc-scroll"><table><thead><tr>${headers.map((t) => '<th>' + t + '</th>').join('')}</tr></thead>
     <tbody>${rows}</tbody></table></div>
     <div class="svc-none" ${items.length ? 'hidden' : ''}>${items.length ? '未找到匹配的记录' : empty}</div></div>`
@@ -169,75 +199,65 @@ function dockerRows(tab, items) {
   )
 }
 
+function siteTargets(site) {
+  if (site.formIssue) return note(site.formIssue)
+  const targets = []
+  if (site.kind === 'static') {
+    targets.push(
+      `<a href="/system/files?path=${encodeURIComponent(site.target)}&amp;mode=644" title="管理网站文件">${h(site.target)} ↗</a>${site.spa ? note('单页应用') : ''}`,
+    )
+  }
+  if (site.kind === 'redirect')
+    return h(site.redirectCode) + ' → ' + h(site.target) + (site.keepURI ? note('保留路径与参数') : '')
+  const rules = siteRules(site)
+  const paths = rules.map(
+    (p) =>
+      `<div class="site-mapping"><a href="${site.https ? 'https' : 'http'}://${h(site.domain)}${h(p.path)}" target="_blank" rel="noopener noreferrer">${h(p.path)}</a> → ${h(p.target)}${p.stripPrefix ? '（去前缀）' : ''}</div>`,
+  )
+  targets.push(...paths.slice(0, 2))
+  if (paths.length > 2)
+    targets.push(
+      `<details><summary>另有 ${paths.length - 2} 条规则</summary>${paths.slice(2).join('')}</details>`,
+    )
+  return targets.join('') || '—'
+}
+
 function siteRows(tab, data, query) {
   const items = data.items || []
   if (tab === 'logs') {
     const domains = [['', 'Nginx 主日志'], ...items.filter((s) => s.kind).map((s) => [s.domain, s.domain])]
-    return `<div class="svc-card"><div class="svc-bar"><h3>最近 200 行</h3><div class="svc-ops">
+    return `<div class="svc-card"><div class="svc-bar"><h3>网站日志</h3><div class="svc-ops">
       <select name="domain" aria-label="选择网站">${options(domains, query.get('domain'))}</select>
-      <select name="kind" aria-label="选择日志类型">${options(
-        [
-          ['access', '访问日志'],
-          ['error', '错误日志'],
-        ],
-        query.get('kind'),
-      )}</select>
+      <select name="kind" aria-label="选择日志类型">${options(logKinds, query.get('kind'))}</select>
+      ${logLength(query.get('tail'))}${logFilter}
       </div></div>${logBox(data.log)}</div>`
-  }
-  if (tab === 'certificates') {
-    const timer = data.timer
-      ? '<div class="svc-ops">' + badge('自动续签已启用') + button('disable-timer', '关闭自动续签') + '</div>'
-      : data.certbot
-        ? primary('enable-timer', '启用自动续签')
-        : primary('install-certbot', '安装 Certbot', !data.status.installable)
-    return (
-      `<div class="svc-card svc-bar"><div><h3>Let’s Encrypt</h3>
-      ${note(data.timer ? 'Certbot 定时检查证书，续签成功后重载 Nginx。' : data.certbot ? '可直接申请证书。启用自动续签后，无需手动检查到期时间。' : '先安装 Certbot，再为已解析到本机的域名申请证书。')}</div>${timer}</div>` +
-      table(
-        '网站证书',
-        ['域名', '状态', '签发机构', '到期日期', '操作'],
-        items,
-        '',
-        (s) => {
-          const left = Math.ceil((s.expires * 1000 - Date.now()) / 86400000)
-          const state = s.issue
-            ? note(s.issue)
-            : !s.https
-              ? badge('未启用', false)
-              : badge(left <= 0 ? '已过期' : '剩余 ' + left + ' 天', left > 14)
-          return [
-            h(s.domain),
-            state,
-            h(s.issuer || '—'),
-            date(s.expires),
-            !s.kind
-              ? '—'
-              : s.https
-                ? button('renew', '检查续期', '', !data.certbot) + danger('disable-https', '关闭 HTTPS')
-                : button('issue', '申请并启用', '', !data.certbot || !data.status.running),
-          ]
-        },
-        '请先在<a href="/sites/list">网站列表</a>创建网站，再为域名申请证书。',
-      )
-    )
   }
   return table(
     '网站',
-    ['域名', '类型', '目录 / 上游地址', '访问协议', '操作'],
+    ['域名', '类型', '目录 / 路径与目标', '访问协议', '操作'],
     items,
     primary('create', '创建网站', !data.status.running),
     (s) => [
       `<a href="${s.https ? 'https' : 'http'}://${h(s.domain)}/" target="_blank" rel="noopener noreferrer">${h(s.domain)} ↗</a>${s.issue ? note(s.issue) : ''}`,
-      s.kind === 'proxy' ? '反向代理' : s.kind === 'static' ? '静态网站' : '—',
-      s.kind === 'static'
-        ? `<a href="/system/files?path=${encodeURIComponent(s.target)}&amp;mode=644" title="管理网站文件">${h(s.target)} ↗</a>${s.spa ? note('单页应用') : ''}`
-        : h(s.target) || '—',
-      s.kind
-        ? `<a href="/sites/certificates?domain=${encodeURIComponent(s.domain)}">${s.https ? badge('HTTPS') + note(date(s.expires) + ' 到期') : '启用 HTTPS'}</a>`
+      ({ proxy: '反向代理', static: '静态网站', redirect: '重定向' }[s.kind] || '—') +
+        (s.custom ? '<br>' + badge('自定义', false) : ''),
+      siteTargets(s),
+      s.kind && !s.formIssue
+        ? s.https
+          ? badge('HTTPS') + (s.expires ? note(date(s.expires) + ' 到期') : '')
+          : button('enable-https', '启用 HTTPS', '', !data.status.running)
         : '—',
-      s.kind ? button('edit', '编辑') + button('site-log', '日志') + danger('delete') : '—',
+      s.kind
+        ? (s.formIssue ? '' : button('edit', '编辑')) +
+          (s.https && !s.formIssue
+            ? `<a class="svc-link" href="/sites/certificates?domain=${encodeURIComponent(s.domain)}">证书</a>`
+            : '') +
+          button('config', '配置文件') +
+          button('site-log', '日志') +
+          danger('delete')
+        : '—',
     ],
-    '点击「创建网站」发布网页或转发到本机服务。手动配置的网站不在此列。',
+    '点击「创建网站」发布网页、转发请求或设置跳转。此处仅显示面板创建的网站。',
   )
 }
 
@@ -252,7 +272,7 @@ function shell(docker, tab, data, query) {
       : button('test', '检查配置') + button('reload', '重载配置')
   return `<div class="svc-card svc-bar"><div class="svc-ops">${serviceIcon(docker)}
     <h2>${app}</h2>${note(s.version)}${badge(s.running ? '运行中' : '未运行', s.running)}</div>
-    <div class="svc-ops">${controls}${button('refresh', '刷新')}</div></div>
+    <div class="svc-ops">${docker ? '' : button('global', '全局配置') + button('default-site', '默认站点')}${controls}${button('refresh', '刷新')}</div></div>
     ${s.issue ? '<div class="svc-error">' + h(s.issue) + '</div>' : ''}
     ${docker ? (s.running ? dockerRows(tab, data.items || []) : '') : siteRows(tab, data, query)}`
 }
@@ -369,127 +389,362 @@ function containerHelp(form, api) {
     .catch(() => {})
 }
 
-function siteForm(s) {
+const dnsProviders = [
+  ['cloudflare', 'Cloudflare'],
+  ['alidns', '阿里云 DNS'],
+  ['tencentcloud', '腾讯云 DNSPod'],
+]
+const dnsProviderName = (id) => dnsProviders.find(([value]) => value === id)?.[1] || ''
+
+function certificateMatches(cert, domain) {
+  if (!cert || cert.expires * 1000 <= Date.now() || !cert.expires) return false
+  const wildcard = '*.' + domain.split('.').slice(1).join('.')
+  return cert.domains.includes(domain) || cert.domains.includes(wildcard)
+}
+
+function certificatesPage(data, sites, records, site) {
+  const ready = data.status.running
+  const legacy = records.some((c) => c.legacy)
+  const accounts = data.dnsAccounts || []
+  const siteCard = site
+    ? `<div class="svc-card svc-bar">
+        <div><h3>${h(site.domain)}</h3>${note(site.https ? '已启用 HTTPS' : '当前使用 HTTP')}</div>
+        <div class="svc-ops">${button('bind-site', site.https ? '更换网站证书' : '绑定已有证书', '', !ready)}
+        ${site.https ? button('disable-https', '关闭 HTTPS', 'svc-danger', !ready) : ''}</div>
+      </div>`
+    : ''
   return (
-    field('域名', 'domain', 'example.com', s?.domain, s ? 'readonly' : 'required') +
-    `<label>网站类型<select name="kind">${options(
-      [
-        ['static', '静态网站'],
-        ['proxy', '反向代理'],
-      ],
-      s?.kind,
-    )}</select></label>
-    <label data-container hidden>从运行中的容器选择<select><option value="">手动填写</option></select></label>
-    <label><span class="svc-target"></span><input name="target" value="${h(s?.target)}" required></label>
-    <label class="svc-check" data-static><input type="checkbox" name="spa" ${s?.spa ? 'checked' : ''}>单页应用（找不到路径时返回 index.html）</label>
-    <div class="svc-help svc-muted"></div>` +
-    note('保存时校验并重载 Nginx，失败时恢复原配置。')
+    siteCard +
+    table(
+      '证书列表',
+      ['域名', '签发方式', '到期日期', '自动续签', '绑定网站', '操作'],
+      records,
+      button('dns-accounts', 'DNS 账号', '', !data.supported) +
+        button('refresh', '刷新') +
+        primary('request', '申请证书', !data.supported),
+      (c) => {
+        const now = Date.now()
+        const enabled = c.legacy ? data.timer : c.autoRenew
+        const busy = c.busy ? badge(c.expires ? '续签中' : '签发中', false) : ''
+        const failure = c.failure
+          ? `<details class="svc-cert-error"><summary>${c.pendingReload ? '待重载 Nginx' : '查看失败原因'}</summary>${note(c.failure)}</details>`
+          : ''
+        const account = accounts.find((a) => a.id === c.dnsAccount)
+        const method = c.legacy ? 'HTTP · Certbot' : c.method === 'dns' ? 'DNS 自动验证' : 'HTTP 验证'
+        const bound = c.legacy
+          ? c.domains
+          : sites.filter((s) => s.https && s.certificate === c.id).map((s) => s.domain)
+        return [
+          c.domains.map((domain) => `<div>${h(domain)}</div>`).join(''),
+          h(method) + (account ? note(account.name) : ''),
+          h(c.expires ? date(c.expires) : '—') +
+            (c.expires && c.expires * 1000 <= now ? note('已过期') : '') +
+            busy +
+            failure,
+          badge(enabled ? '已开启' : '已关闭', enabled),
+          bound.length
+            ? bound
+                .map(
+                  (domain) =>
+                    `<a href="/sites/certificates?domain=${encodeURIComponent(domain)}">${h(domain)}</a>`,
+                )
+                .join('<br>')
+            : '—',
+          c.legacy
+            ? button('legacy-renew', '检查续签', '', !data.certbot) + danger('legacy-disable', '关闭 HTTPS')
+            : button('bind', '绑定网站', '', !c.expires || c.expires * 1000 <= now) +
+              button('settings', '续签设置') +
+              button(
+                'retry',
+                c.pendingReload ? '重试部署' : c.expires ? '立即续签' : '重新申请',
+                '',
+                c.busy,
+              ) +
+              (bound.length ? '' : button('delete-cert', '删除', 'svc-danger', c.busy)),
+        ]
+      },
+      '还没有证书。使用 DNS 自动验证可以先签发泛域名证书，再绑定网站。',
+      false,
+    ) +
+    (!data.status.installed
+      ? '<div class="svc-card svc-bar"><p>可以先通过 DNS 申请证书。绑定网站前，请到<a href="/sites/list">网站列表</a>安装 Nginx。</p></div>'
+      : '') +
+    (data.siteIssue ? `<div class="svc-error">${h(data.siteIssue)}</div>` : '') +
+    (legacy
+      ? `<div class="svc-card svc-bar"><div><h3>Certbot 定时续签</h3>${note('这里的设置作用于本机全部 Certbot 证书。')}</div>
+        ${data.timer ? button('disable-timer', '关闭 Certbot 定时续签') : data.certbot ? button('enable-timer', '开启 Certbot 定时续签') : button('install-certbot', '安装 Certbot', '', !data.status.installable)}</div>`
+      : '')
   )
 }
 
-function siteHelp(form, api) {
-  const { kind, target, domain } = form.elements
-  const selector = form.querySelector('[data-container] select')
-  const saved = { [kind.value]: target.value }
-  let last = '',
-    fetched = false
-  function update() {
-    const proxy = kind.value === 'proxy'
-    form.querySelector('[data-static]').hidden = proxy
-    selector.parentElement.hidden = !proxy || selector.length === 1
-    form.querySelector('.svc-target').textContent = proxy ? '上游地址' : '网站目录'
-    form.querySelector('.svc-help').textContent = proxy
-      ? '本机服务只需填端口号。也可填写 HTTP 或 HTTPS 地址，不含路径。'
-      : '自动创建目录，保存后点击目录上传 index.html。'
-    target.placeholder = proxy ? '8080 或 http://127.0.0.1:8080' : '/var/www/example.com'
-    if (!proxy && (!target.value || target.value === last)) {
-      last = domain.value.trim() ? '/var/www/' + domain.value.trim().toLowerCase() : ''
-      target.value = last
+async function renderCertificates(view, api) {
+  const domain = new URLSearchParams(location.search).get('domain') || ''
+  const content = document.createElement('div')
+  content.className = 'svc'
+  content.textContent = '正在读取证书…'
+  view.append(content)
+  let data, site, sites, records
+  let timer,
+    ticket = 0,
+    message = ''
+
+  async function refresh(status) {
+    if (status !== undefined) message = status
+    const id = ++ticket
+    clearTimeout(timer)
+    try {
+      const result = await api('/api/sites/certificates')
+      if (id !== ticket || !view.isConnected) return
+      data = result
+      sites = (data.items || []).filter((s) => s.kind && !s.formIssue)
+      site = sites.find((s) => s.domain === domain)
+      records = [
+        ...(data.certificates || []),
+        ...sites
+          .filter((s) => s.https && !s.certificate)
+          .map((s) => ({
+            legacy: true,
+            expires: s.expires,
+            domains: [s.domain],
+            failure: s.issue,
+          })),
+      ]
+      const busy = records.some((c) => c.busy)
+      if (!busy && message === '已提交签发任务，结果会显示在列表中。') message = ''
+      content.innerHTML =
+        (message ? `<div role="status" class="svc-success">${h(message)}</div>` : '') +
+        certificatesPage(data, sites, records, site)
+      if (busy)
+        timer = setTimeout(() => {
+          if (view.isConnected) refresh()
+        }, 4000)
+    } catch (err) {
+      if (id === ticket) {
+        content.innerHTML = `<div class="svc-card svc-bar"><div class="svc-error" role="alert">${h(err.message)}</div>${button('refresh', '重试')}</div>`
+      }
     }
-    if (proxy && !fetched) {
-      fetched = true
-      api('/api/docker/containers')
-        .then(({ items }) => {
-          for (const item of items || []) {
-            if (item.State !== 'running') continue
-            for (const p of item.Ports || []) {
-              if (!p.PublicPort || p.Type !== 'tcp') continue
-              const ip =
-                !p.IP || p.IP === '0.0.0.0'
-                  ? '127.0.0.1'
-                  : p.IP === '::'
-                    ? '[::1]'
-                    : p.IP.includes(':')
-                      ? '[' + p.IP + ']'
-                      : p.IP
-              const addr = ip + ':' + p.PublicPort
-              selector.add(new Option(name(item) + ' · ' + addr + ' → ' + p.PrivatePort, 'http://' + addr))
-            }
-          }
-          selector.parentElement.hidden = kind.value !== 'proxy' || selector.length === 1
-        })
-        .catch(() => {})
+  }
+
+  async function save(payload, status, legacy = false) {
+    await api('/api/sites/' + (legacy ? 'action' : 'certificate-action'), payload)
+    if (view.isConnected) await refresh(status)
+  }
+
+  function dnsAccountPicker(select, id) {
+    const accounts = (data.dnsAccounts || []).map((a) => [a.id, a.name + ' · ' + dnsProviderName(a.provider)])
+    select.innerHTML = options([['', '选择 DNS 账号'], ...accounts], id || accounts[0]?.[0] || '')
+  }
+
+  function editDNS(account, afterSave) {
+    const editing = !!account
+    const form = modal(
+      view,
+      editing ? '编辑 DNS 账号' : '添加 DNS 账号',
+      `${field('名称', 'name', '例如 我的 Cloudflare', account?.name, 'required maxlength="60"')}
+      <label>DNS 服务商<select name="provider" ${editing ? 'disabled' : ''}>${options(dnsProviders, account?.provider)}</select></label>
+      <div class="svc-cert-fields" data-credentials></div>`,
+      '保存账号',
+      async (fields) => {
+        await save({ op: 'save-dns', id: account?.id, ...fields }, 'DNS 账号已保存')
+        afterSave(fields.name.trim())
+      },
+    )
+    const provider = form.elements.provider
+    const secrets = form.querySelector('[data-credentials]')
+    function update() {
+      const placeholder = editing ? '留空保留已保存的凭据' : ''
+      const secretField = (label, key) =>
+        field(
+          label,
+          key,
+          placeholder,
+          '',
+          `type="password" maxlength="512" ${editing ? '' : 'required'} autocomplete="new-password"`,
+        )
+      if (provider.value === 'cloudflare') {
+        secrets.innerHTML =
+          secretField('API Token', 'secret') + note('令牌需对相应域名拥有 Zone:Read 和 DNS:Edit 权限。')
+      } else if (provider.value === 'alidns') {
+        secrets.innerHTML =
+          secretField('AccessKey ID', 'key') +
+          secretField('AccessKey Secret', 'secret') +
+          note('使用有权查询域名、添加和删除 TXT 记录的阿里云 RAM 凭据。')
+      } else {
+        secrets.innerHTML =
+          secretField('SecretId', 'key') +
+          secretField('SecretKey', 'secret') +
+          note('使用有权查询域名、添加和删除 DNSPod TXT 记录的腾讯云 API 密钥。')
+      }
     }
-  }
-  selector.onchange = () => {
-    target.value = selector.value
-    saved.proxy = target.value
-  }
-  target.oninput = () => {
-    selector.value = ''
-    saved[kind.value] = target.value
-  }
-  kind.onchange = () => {
-    target.value = saved[kind.value] || ''
+    provider.onchange = update
     update()
   }
-  domain.oninput = update
-  update()
-}
 
-function modal(view, title, content, submit, save, dangerous = false) {
-  const dialog = document.createElement('dialog')
-  dialog.className = 'svc-dialog'
-  dialog.setAttribute('aria-label', title)
-  dialog.innerHTML = `<form autocomplete="off"><div class="svc-bar"><h3>${h(title)}</h3>
-    <button type="button" class="svc-x" aria-label="关闭">×</button></div>
-    <div class="svc-form">${content}<div class="svc-error" role="alert" hidden></div></div>
-    <div class="svc-footer"><button type="button" class="svc-btn" data-dismiss>${save ? '取消' : '关闭'}</button>
-    ${save ? '<button class="svc-btn ' + (dangerous ? 'svc-critical' : 'svc-primary') + '" type="submit">' + h(submit) + '</button>' : ''}</div>
-    </form>`
-  view.append(dialog)
-  const form = dialog.querySelector('form')
-  const error = form.querySelector('.svc-error')
-  const run = form.querySelector('[type=submit]')
-  const close = () => dialog.close()
-  form.querySelector('.svc-x').onclick = close
-  form.querySelector('[data-dismiss]').onclick = close
-  dialog.onclose = () => dialog.remove()
-  dialog.oncancel = (e) => {
-    if (run?.disabled) e.preventDefault()
-  }
-  form.onsubmit = async (e) => {
-    e.preventDefault()
-    if (!save || run.disabled) return
-    const fields = Object.fromEntries(new FormData(form))
-    const buttons = [...form.querySelectorAll('button')]
-    buttons.forEach((b) => (b.disabled = true))
-    run.textContent = '执行中…'
-    error.hidden = true
-    try {
-      await save(fields, form)
-      close()
-    } catch (err) {
-      error.textContent = err.message
-      error.hidden = false
-      error.scrollIntoView({ block: 'nearest' })
-    } finally {
-      buttons.forEach((b) => (b.disabled = false))
-      run.textContent = submit
+  function manageDNS() {
+    const accounts = data.dnsAccounts || []
+    const menu = modal(
+      view,
+      'DNS 账号',
+      (accounts.length
+        ? accounts
+            .map(
+              (a, i) => `<div class="svc-between svc-dns-account" data-account="${i}">
+        <div><b>${h(a.name)}</b>${note(dnsProviderName(a.provider))}</div>
+        <div class="svc-ops"><button class="svc-link" type="button" data-dns="edit">编辑</button>
+        <button class="svc-link svc-cert-danger" type="button" data-dns="delete">删除</button></div></div>`,
+            )
+            .join('')
+        : note('添加域名所在的 DNS 服务商账号，申请和续签时会自动处理验证记录。')) +
+        '<div><button type="button" class="svc-btn svc-primary" data-dns="add">添加 DNS 账号</button></div>',
+    )
+    menu.onclick = (event) => {
+      const btn = event.target.closest('[data-dns]')
+      if (!btn) return
+      const account = accounts[btn.closest('[data-account]')?.dataset.account]
+      menu.closest('dialog').close()
+      if (btn.dataset.dns === 'delete') {
+        modal(
+          view,
+          '删除 DNS 账号',
+          `<p>确定删除「${h(account.name)}」？</p>`,
+          '删除',
+          async () => {
+            await save({ op: 'delete-dns', id: account.id }, 'DNS 账号已删除')
+            manageDNS()
+          },
+          true,
+        )
+      } else {
+        editDNS(account, manageDNS)
+      }
     }
   }
-  dialog.showModal()
-  return form
+
+  function requestCertificate() {
+    const form = modal(
+      view,
+      '申请 Let’s Encrypt 证书',
+      `<label>域名<textarea name="domains" rows="3" placeholder="example.com&#10;*.example.com" required>${h(site?.domain || '')}</textarea></label>
+      <label>验证方式<select name="method"><option value="dns">DNS 自动验证</option><option value="http">HTTP 验证</option></select></label>
+      <div class="svc-cert-fields" data-dns-fields>
+        <div class="svc-between"><label>DNS 账号<select name="dnsAccount" required></select></label>
+        <button class="svc-link" type="button" data-add-account>添加 DNS 账号</button></div>
+        ${note('支持多个域名和泛域名。DNS 验证无需网站或公网 80 端口。')}
+      </div>
+      <div data-http-fields hidden>${note('每个域名都需有受管网站、解析到本机，并允许公网访问 80 端口。')}</div>
+      <label class="svc-check"><input type="checkbox" name="autoRenew" checked>到期前自动续签</label>
+      <p class="svc-muted">提交即表示同意 <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let’s Encrypt 服务条款</a>。</p>`,
+      '提交申请',
+      (fields) =>
+        save(
+          { op: 'request', ...fields, agree: true, autoRenew: !!fields.autoRenew },
+          '已提交签发任务，结果会显示在列表中。',
+        ),
+    )
+    const select = form.elements.dnsAccount
+    dnsAccountPicker(select)
+    form.querySelector('[data-add-account]').onclick = () =>
+      editDNS(undefined, (name) =>
+        dnsAccountPicker(select, data.dnsAccounts?.find((a) => a.name === name)?.id),
+      )
+    form.elements.method.onchange = () => {
+      const dns = form.elements.method.value === 'dns'
+      form.querySelector('[data-dns-fields]').hidden = !dns
+      form.querySelector('[data-http-fields]').hidden = dns
+      select.disabled = !dns
+    }
+  }
+
+  function bindCertificate(cert) {
+    const candidates = cert
+      ? sites.filter((s) => certificateMatches(cert, s.domain) && s.certificate !== cert.id)
+      : records.filter((c) => !c.legacy && certificateMatches(c, site.domain) && c.id !== site.certificate)
+    if (!candidates.length || !data.status.running) {
+      const tip = !data.status.running
+        ? '请先在<a href="/sites/list">网站列表</a>启动 Nginx。'
+        : cert
+          ? '请先在<a href="/sites/list">网站列表</a>创建一个由此证书覆盖的网站。'
+          : '请先申请一张覆盖此域名的证书。'
+      modal(view, '绑定网站证书', `<p>${tip}</p>`)
+      return
+    }
+    const items = cert
+      ? candidates.map((s) => [s.domain, s.domain])
+      : candidates.map((c) => [c.id, c.domains.join('、') + ' · ' + date(c.expires) + ' 到期'])
+    modal(
+      view,
+      '绑定网站证书',
+      `<label>${cert ? '网站' : '证书'}<select name="target">${options(items, site?.domain)}</select></label>
+      <p>保存后网站会启用 HTTPS 并将 HTTP 请求跳转到 HTTPS。</p>`,
+      '绑定证书',
+      ({ target }) =>
+        save({ op: 'bind', id: cert?.id || target, domain: cert ? target : site.domain }, '已启用网站 HTTPS'),
+    )
+  }
+
+  content.onclick = (event) => {
+    const btn = event.target.closest('[data-op]')
+    if (!btn || btn.disabled) return
+    const op = btn.dataset.op
+    if (op === 'refresh') return refresh('')
+    if (op === 'dns-accounts') return manageDNS()
+    if (op === 'request') return requestCertificate()
+    const cert = records[btn.closest('[data-row]')?.dataset.row]
+    if (op === 'bind' || op === 'bind-site') return bindCertificate(cert)
+    if (op === 'settings') {
+      const form = modal(
+        view,
+        '续签设置',
+        (cert.method === 'dns' ? '<label>DNS 账号<select required name="dnsAccount"></select></label>' : '') +
+          `<label class="svc-check"><input type="checkbox" name="autoRenew" ${cert.autoRenew ? 'checked' : ''}>到期前自动续签</label>` +
+          (cert.lastAttempt
+            ? note('最近尝试 ' + new Date(cert.lastAttempt * 1000).toLocaleString('zh-CN', { hour12: false }))
+            : ''),
+        '保存设置',
+        (fields) => save({ op, id: cert.id, ...fields, autoRenew: !!fields.autoRenew }, '续签设置已保存'),
+      )
+      if (form.elements.dnsAccount) dnsAccountPicker(form.elements.dnsAccount, cert.dnsAccount)
+      return
+    }
+    if (op === 'retry' || op === 'delete-cert') {
+      const deleting = op === 'delete-cert'
+      modal(
+        view,
+        btn.textContent,
+        `<p>${deleting ? '确定删除' : '确定提交'}「${h(cert.domains.join('、'))}」${deleting ? '的证书' : '的任务'}？</p>`,
+        btn.textContent,
+        () =>
+          save(
+            { op: deleting ? 'delete' : 'retry', id: cert.id },
+            deleting ? '证书已删除' : '已提交签发任务，结果会显示在列表中。',
+          ),
+        deleting,
+      )
+      return
+    }
+    const legacyOp = { 'legacy-renew': 'renew', 'legacy-disable': 'disable-https' }[op] || op
+    const help = {
+      renew: '检查证书是否需要续签，在续签窗口内自动更新。',
+      'disable-https': '该网站将改用 HTTP。证书会保留。',
+      'install-certbot': '将从系统软件源安装 Certbot 并启用 Certbot 定时续签。',
+      'enable-timer': '开启本机 Certbot 证书的定时续签。',
+      'disable-timer': '关闭定时续签会影响本机所有使用 Certbot 定时器的证书。',
+    }[legacyOp]
+    modal(
+      view,
+      btn.textContent,
+      `<p>${h(help)}</p>`,
+      '确认',
+      () =>
+        save(
+          { op: legacyOp, domain: cert?.domains[0] || site?.domain },
+          legacyOp === 'renew' ? '已完成续签检查' : '设置已保存',
+          true,
+        ),
+      legacyOp === 'disable-https' || legacyOp === 'disable-timer',
+    )
+  }
+  await refresh()
 }
 
 export async function renderServices(root, section, tab, api) {
@@ -502,9 +757,10 @@ export async function renderServices(root, section, tab, api) {
   const view = document.createElement('section')
   view.className = 'svc'
   root.replaceChildren(view)
+  if (!docker && tab === 'certificates') return renderCertificates(view, api)
   let data,
     ticket = 0,
-    search = tab === 'certificates' ? new URLSearchParams(location.search).get('domain') || '' : ''
+    search = ''
   async function refresh(message = '') {
     const id = ++ticket
     view.setAttribute('aria-busy', 'true')
@@ -516,7 +772,7 @@ export async function renderServices(root, section, tab, api) {
       view.innerHTML =
         (message ? `<div role="status" class="svc-success">${h(message)}</div>` : '') +
         shell(docker, tab, data, query)
-      const input = view.querySelector('[type=search]')
+      const input = view.querySelector('[type=search]:not([data-filter])')
       if (input) {
         input.value = search
         input.oninput = () => {
@@ -537,8 +793,14 @@ export async function renderServices(root, section, tab, api) {
             query.set(select.name, select.value)
             refresh()
           }
-        const pre = view.querySelector('.svc-log')
-        if (pre) pre.scrollTop = pre.scrollHeight
+        const filter = view.querySelector('[data-filter]')
+        if (filter) {
+          filter.value = search
+          filterLog(view, data.log)
+          filter.addEventListener('input', () => {
+            search = filter.value
+          })
+        }
       }
     } catch (err) {
       if (id !== ticket) return
@@ -549,20 +811,65 @@ export async function renderServices(root, section, tab, api) {
   }
 
   async function logs(item, site) {
-    const form = modal(view, name(item) + ' · 最近 200 行', logBox('正在读取…'))
+    const source = site
+      ? `<select name="kind" aria-label="选择日志类型">${options(logKinds, item.noAccessLog ? 'error' : 'access')}</select>`
+      : `<select name="stream" aria-label="容器输出"><option value="both">全部输出</option><option value="stdout">标准输出</option><option value="stderr">标准错误</option></select>
+        <label class="svc-check"><input type="checkbox" name="timestamps" checked>时间戳</label>`
+    const tools = `<div class="svc-ops">${source}${logLength()}
+      <label class="svc-check"><input type="checkbox" name="auto">每 5 秒刷新</label>
+      <button type="button" class="svc-btn" data-reload>刷新</button>
+      </div><div class="svc-ops">${logFilter}</div>`
+    const form = modal(view, name(item) + ' · 日志', tools + logBox('正在读取…'))
     const pre = form.querySelector('pre')
-    try {
-      const res = await api(
-        base + 'logs?' + new URLSearchParams(site ? { domain: item.domain } : { id: item.Id }),
-      )
-      pre.textContent = (site ? res.log : res.items) || '暂无日志'
-      pre.scrollTop = pre.scrollHeight
-    } catch (e) {
-      pre.textContent = e.message
+    let request = 0,
+      timer
+    const auto = form.elements.auto
+    function schedule() {
+      clearTimeout(timer)
+      if (auto.checked && form.isConnected)
+        timer = setTimeout(() => (document.hidden ? schedule() : read(true)), 5000)
     }
+    async function read(background = false) {
+      clearTimeout(timer)
+      const id = ++request
+      const query = site
+        ? { domain: item.domain, kind: form.elements.kind.value }
+        : {
+            id: item.Id,
+            stream: form.elements.stream.value,
+            timestamps: form.elements.timestamps.checked ? '1' : '0',
+          }
+      query.tail = form.elements.tail.value
+      if (!background) pre.textContent = '正在读取…'
+      const filter = form.querySelector('[data-filter]')
+      const download = form.querySelector('[data-export]')
+      download.disabled = true
+      filter.oninput = null
+      try {
+        const res = await api(base + 'logs?' + new URLSearchParams(query))
+        if (id !== request || !form.isConnected) return
+        const paused = background && pre.scrollTop + pre.clientHeight < pre.scrollHeight - 5
+        const top = pre.scrollTop
+        filterLog(form, site ? res.log : res.items)
+        if (paused) pre.scrollTop = top
+      } catch (e) {
+        if (id === request) {
+          pre.textContent = e.message
+          form.querySelector('[data-count]').textContent = ''
+          auto.checked = false
+        }
+      } finally {
+        if (id === request) schedule()
+      }
+    }
+    for (const field of form.querySelectorAll('select,[name=timestamps]')) field.onchange = () => read()
+    form.querySelector('[data-reload]').onclick = () => read()
+    auto.onchange = schedule
+    form.closest('dialog').addEventListener('close', () => clearTimeout(timer))
+    await read()
   }
 
-  view.onclick = (event) => {
+  view.onclick = async (event) => {
     const btn = event.target.closest('[data-op]')
     if (!btn || btn.disabled) return
     const op = btn.dataset.op
@@ -571,15 +878,35 @@ export async function renderServices(root, section, tab, api) {
       return
     }
     const item = data.items?.[btn.closest('[data-row]')?.dataset.row]
+    if (op === 'config' || op === 'global' || op === 'default-site') {
+      editConfig(view, item, api, refresh, { global: 'main', 'default-site': 'default' }[op])
+      return
+    }
     if (op === 'logs' || op === 'site-log') {
       logs(item, op === 'site-log')
       return
     }
     const text = btn.textContent
+    if (op === 'enable-https') {
+      btn.disabled = true
+      btn.textContent = '正在绑定…'
+      try {
+        await api('/api/sites/certificate-action', { op: 'auto-bind', domain: item.domain })
+        if (view.isConnected) await refresh(`已启用 ${item.domain} 的 HTTPS`)
+      } catch (err) {
+        if (view.isConnected) toast(err.message, 'error')
+      } finally {
+        btn.disabled = false
+        btn.textContent = text
+      }
+      return
+    }
     const payload = { op }
     if (item) {
-      if (!docker) payload.domain = item.domain
-      else if (op === 'delete-volume') payload.name = item.Name
+      if (!docker) {
+        payload.domain = item.domain
+        payload.revision = item.revision
+      } else if (op === 'delete-volume') payload.name = item.Name
       else if (op !== 'create') payload.id = item.Id
     }
     const save = async (fields, form) => {
@@ -598,12 +925,10 @@ export async function renderServices(root, section, tab, api) {
           .filter(Boolean)
           .join(' ')
         if (fields.pullMissing) form.querySelector('[type=submit]').textContent = '检查镜像并启动…'
-      } else if (!docker && (op === 'create' || op === 'edit')) {
-        fields.spa = fields.kind === 'static' && !!fields.spa
       }
       await api(base + 'action', { ...payload, ...fields })
       if (op === 'create') search = ''
-      if (view.isConnected) await refresh(op === 'renew' ? '已检查续签，仅在到期前更新。' : text + '成功')
+      if (view.isConnected) await refresh(text + '成功')
     }
     let title = text
     let content
@@ -613,8 +938,7 @@ export async function renderServices(root, section, tab, api) {
       containerHelp(form, api)
       return
     } else if (op === 'create' || op === 'edit') {
-      const form = modal(view, op === 'edit' ? '编辑网站' : '创建网站', siteForm(item), '保存并重载', save)
-      siteHelp(form, api)
+      editSite(view, item, api, save)
       return
     } else if (op === 'pull') {
       content =
@@ -622,12 +946,6 @@ export async function renderServices(root, section, tab, api) {
         note('支持公开仓库。省略标签时拉取 latest，耗时取决于网络状况。')
     } else if (op === 'create-volume' || op === 'create-network') {
       content = field(op === 'create-volume' ? '存储卷名称' : '桥接网络名称', 'name', 'my-app')
-    } else if (op === 'issue') {
-      title = '为 ' + item.domain + ' 启用 HTTPS'
-      content =
-        field('联系邮箱（选填）', 'email', 'admin@example.com', '', 'type="email"') +
-        `<p>将域名解析到本机，开放 80 端口用于验证、443 端口用于 HTTPS。提交即同意 <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">Let’s Encrypt 服务条款</a>。签发成功后自动跳转至 HTTPS。</p>` +
-        note(data.timer ? '自动续签已启用。' : '当前未启用自动续签。可在证书页随时开启。')
     } else {
       title = text + (item ? ' · ' + (item.RepoTags?.[0] || name(item)) : '')
       const help = {
@@ -635,18 +953,13 @@ export async function renderServices(root, section, tab, api) {
           '将更新 APT 索引，安装 ' +
           (docker ? 'docker.io' : 'nginx') +
           ' 及其依赖，启动服务并设置开机自启。请等待安装完成。',
-        'install-certbot': '将更新 APT 索引，安装 Certbot 及依赖，并启用系统定时续签。',
-        'enable-timer': '将启用系统 certbot.timer，自动检查本机 Certbot 管理的证书。',
-        'disable-timer': '将停用系统 certbot.timer，影响本机所有依靠此定时器续签的证书，现有证书仍然有效。',
-        'disable-https': '该网站将改用 HTTP。保留已签发的证书和 Certbot 续签配置。',
         'delete-image': '将移除本地镜像。正在使用的镜像不会强制删除。',
         'delete-volume': '卷内数据将永久删除，此操作无法撤销。请确认已有备份。',
         'delete-network': '将删除此网络。仍在使用的网络无法移除。',
         remove: '容器内未持久化的数据将被删除，挂载的存储卷保留。',
-        delete: '将移除网站配置并重载 Nginx，站点目录、日志及证书会保留。弃用的证书请另行在 Certbot 清理。',
+        delete: '将移除网站配置并重载 Nginx，站点目录、日志及证书会保留。',
         reload: '将检查所有配置。校验通过后重载 Nginx。',
         test: '执行 nginx -t 检查本机所有 Nginx 配置。',
-        renew: '检查证书是否进入续签期，仅在需要时执行续期。',
         stop: '容器停止期间将无法提供服务。',
         restart: '容器重启会短暂中断服务。',
         pause: '暂停期间容器将不再处理请求。',

@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,24 +19,41 @@ import (
 )
 
 const (
-	configDir  = "/etc/nginx/conf.d"
-	challenges = "/var/lib/serv-mgr-acme"
-	logDir     = "/var/log/nginx/"
-	prefix     = "serv-mgr-"
-	marker     = "# serv-mgr v1 "
+	configDir     = "/etc/nginx/conf.d"
+	challenges    = "/var/lib/serv-mgr-acme"
+	logDir        = "/var/log/nginx/"
+	prefix        = "serv-mgr-"
+	marker        = "# serv-mgr v1 "
+	maxConfigSize = 128 << 10
 )
 
 type site struct {
-	Domain string `json:"domain"`
-	Kind   string `json:"kind"`
-	Target string `json:"target"`
-	HTTPS  bool   `json:"https"`
-	SPA    bool   `json:"spa,omitempty"`
+	Domain       string      `json:"domain"`
+	Kind         string      `json:"kind"`
+	Target       string      `json:"target"`
+	HTTPS        bool        `json:"https"`
+	SPA          bool        `json:"spa,omitempty"`
+	Certificate  string      `json:"certificate,omitempty"`
+	Proxies      []proxyRule `json:"proxies,omitempty"`
+	Index        string      `json:"index,omitempty"`
+	MaxBodyMB    *int        `json:"maxBodyMB,omitempty"`
+	Gzip         bool        `json:"gzip,omitempty"`
+	NoAccessLog  bool        `json:"noAccessLog,omitempty"`
+	RedirectCode int         `json:"redirectCode,omitempty"`
+	KeepURI      bool        `json:"keepURI,omitempty"`
+	IPv6         bool        `json:"ipv6,omitempty"`
+	GzipOff      bool        `json:"gzipOff,omitempty"`
+	HideVersion  bool        `json:"hideVersion,omitempty"`
+	BodyTimeout  int         `json:"bodyTimeout,omitempty"`
+	Keepalive    *int        `json:"keepalive,omitempty"`
+	CacheMinutes int         `json:"cacheMinutes,omitempty"`
+	AutoIndex    bool        `json:"autoIndex,omitempty"`
 }
 
 var (
 	dnsLabel   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	staticRoot = regexp.MustCompile(`^(/[\pL\pN_-][\pL\pN._-]*){2,}$`)
+	indexFile  = regexp.MustCompile(`^[\pL\pN_-][\pL\pN._-]{0,254}$`)
 )
 
 func dnsName(host string) bool {
@@ -61,27 +76,69 @@ func (s site) validate() error {
 	if !validDomain(s.Domain) {
 		return errors.New("请输入完整域名，国际化域名请使用 Punycode")
 	}
+	if s.Certificate != "" && (!s.HTTPS || !validID(s.Certificate)) {
+		return errors.New("网站证书配置无效")
+	}
+	if s.MaxBodyMB != nil && (*s.MaxBodyMB < 0 || *s.MaxBodyMB > 1048576) {
+		return errors.New("请求体上限应在 0 到 1048576 MiB 之间")
+	}
+	if s.Gzip && s.GzipOff {
+		return errors.New("压缩设置冲突")
+	}
+	if s.BodyTimeout < 0 || s.BodyTimeout > 86400 || (s.Keepalive != nil && (*s.Keepalive < 0 || *s.Keepalive > 86400)) {
+		return errors.New("请求体和连接超时应在 0 至 86400 秒之间")
+	}
+	if s.CacheMinutes < 0 || s.CacheMinutes > 525600 {
+		return errors.New("静态文件缓存时间应在 0 至 525600 分钟之间")
+	}
+	if s.Kind != "static" && (s.SPA || s.Index != "" || s.AutoIndex || s.CacheMinutes != 0) {
+		return errors.New("只有静态网站可以设置首页或单页应用")
+	}
 	switch s.Kind {
 	case "static":
 		if !staticRoot.MatchString(s.Target) || len(s.Target) > 4095 {
 			return errors.New("请输入网站子目录的绝对路径，如 /var/www/example.com，目录名可含中文、字母、数字、点、下划线和连字符")
 		}
-	case "proxy":
-		// Reconstruct and compare the URL to reject credentials, paths, variables,
-		// query strings, escapes and non-canonical forms before templating.
-		u, err := url.Parse(s.Target)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Scheme+"://"+u.Host != s.Target ||
-			(!dnsName(u.Hostname()) && net.ParseIP(u.Hostname()) == nil) || strings.HasSuffix(u.Host, ":") {
-			return errors.New("代理地址只支持 http(s)://主机[:端口]，不包含路径或账号")
-		}
-		if u.Port() != "" {
-			port, err := strconv.Atoi(u.Port())
-			if err != nil || port < 1 || port > 65535 {
-				return errors.New("代理端口超出范围")
+		if s.Index != "" {
+			if len(s.Index) > 512 {
+				return errors.New("首页文件列表过长")
+			}
+			for _, file := range strings.Split(s.Index, " ") {
+				if !indexFile.MatchString(file) {
+					return errors.New("首页请填写文件名，多个文件用空格分隔")
+				}
 			}
 		}
+	case "proxy":
+		if len(s.proxyRules()) == 0 || (s.Target != "" && len(s.Proxies) > 0) {
+			return errors.New("请设置反向代理规则")
+		}
+	case "redirect":
+		if _, err := httpTarget(s.Target); err != nil {
+			return err
+		}
+		if len(s.Proxies) > 0 || (s.RedirectCode != 301 && s.RedirectCode != 302 && s.RedirectCode != 307 && s.RedirectCode != 308) {
+			return errors.New("请选择有效的重定向状态码，重定向网站不能同时设置代理")
+		}
 	default:
-		return errors.New("请选择静态网站或反向代理")
+		return errors.New("请选择网站类型")
+	}
+	rules := s.proxyRules()
+	if len(rules) > 32 {
+		return errors.New("每个网站最多设置 32 条代理规则")
+	}
+	seen := map[string]bool{}
+	for i, p := range rules {
+		if err := p.validate(); err != nil {
+			return fmt.Errorf("第 %d 条反代规则，%w", i+1, err)
+		}
+		if s.Kind == "static" && p.Path == "/" {
+			return errors.New("静态网站的 / 已用于网站目录，请填写子路径")
+		}
+		if seen[p.Path] {
+			return fmt.Errorf("代理路径 %s 重复", p.Path)
+		}
+		seen[p.Path] = true
 	}
 	return nil
 }
@@ -99,16 +156,29 @@ func (s site) render() ([]byte, error) {
 	}
 	fmt.Fprintf(&b, "%s%s\n", marker, meta)
 	conn := fmt.Sprintf("$sm_upgrade_%x", sha256.Sum256([]byte(s.Domain)))[:24]
-	if s.Kind == "proxy" {
-		fmt.Fprintf(&b, "map $http_upgrade %s {\n    default upgrade;\n    '' close;\n}\n", conn)
+	rules := s.proxyRules()
+	for _, p := range rules {
+		if !p.NoWebSocket {
+			fmt.Fprintf(&b, "map $http_upgrade %s {\n    default upgrade;\n    '' close;\n}\n", conn)
+			break
+		}
+	}
+	access := logDir + prefix + s.Domain + ".access.log"
+	if s.NoAccessLog {
+		access = "off"
 	}
 	head := func(listen string) {
-		fmt.Fprintf(&b, `server {
-    listen %s;
-    server_name %s;
-    access_log %s%s%s.access.log;
+		fmt.Fprintf(&b, "server {\n    listen %s;\n", listen)
+		if s.IPv6 {
+			fmt.Fprintf(&b, "    listen [::]:%s;\n", listen)
+		}
+		fmt.Fprintf(&b, `    server_name %s;
+    access_log %s;
     error_log %s%s%s.error.log;
-`, listen, s.Domain, logDir, prefix, s.Domain, logDir, prefix, s.Domain)
+`, s.Domain, access, logDir, prefix, s.Domain)
+		if s.HideVersion {
+			b.WriteString("    server_tokens off;\n")
+		}
 	}
 	head("80")
 	fmt.Fprintf(&b, `    location ^~ /.well-known/acme-challenge/ {
@@ -121,72 +191,80 @@ func (s site) render() ([]byte, error) {
 		fmt.Fprintf(&b, "    location / { return 308 https://%s$request_uri; }\n}\n", s.Domain)
 		head("443 ssl")
 		dir := "/etc/letsencrypt/live/" + prefix + s.Domain
-		fmt.Fprintf(&b, `    ssl_certificate %s/fullchain.pem;
-    ssl_certificate_key %s/privkey.pem;
+		cert, key := dir+"/fullchain.pem", dir+"/privkey.pem"
+		if s.Certificate != "" {
+			cert = filepath.ToSlash(certificatePath(certificateDir, s.Certificate))
+			key = cert
+		}
+		fmt.Fprintf(&b, `    ssl_certificate %s;
+    ssl_certificate_key %s;
     ssl_protocols TLSv1.2 TLSv1.3;
-`, dir, dir)
+`, cert, key)
 	}
-	if s.Kind == "static" {
+	if s.MaxBodyMB != nil {
+		fmt.Fprintf(&b, "    client_max_body_size %dm;\n", *s.MaxBodyMB)
+	}
+	if s.Keepalive != nil {
+		fmt.Fprintf(&b, "    keepalive_timeout %ds;\n", *s.Keepalive)
+	}
+	if s.BodyTimeout > 0 {
+		fmt.Fprintf(&b, "    client_body_timeout %ds;\n", s.BodyTimeout)
+	}
+	if s.GzipOff {
+		b.WriteString("    gzip off;\n")
+	}
+	if s.Gzip {
+		b.WriteString("    gzip on;\n    gzip_vary on;\n    gzip_min_length 1024;\n    gzip_types text/plain text/css application/javascript application/json image/svg+xml;\n")
+	}
+	rootProxy := false
+	for _, p := range rules {
+		p.render(&b, conn, s.Kind == "static")
+		rootProxy = rootProxy || p.Path == "/"
+	}
+	switch s.Kind {
+	case "static":
+		index := s.Index
+		if index == "" {
+			index = "index.html index.htm"
+		}
 		fallback := "=404"
 		if s.SPA {
-			fallback = "/index.html"
+			first, _, _ := strings.Cut(index, " ")
+			fallback = "/" + first
+		}
+		if s.AutoIndex {
+			b.WriteString("    autoindex on;\n")
+		}
+		cache := ""
+		if s.CacheMinutes > 0 {
+			cache = fmt.Sprintf("expires %dm; ", s.CacheMinutes)
 		}
 		fmt.Fprintf(&b, `    root %s;
-    index index.html index.htm;
+    index %s;
     disable_symlinks on;
     location ~ /\. { deny all; }
-    location / { try_files $uri $uri/ %s; }
-`, s.Target, fallback)
-	} else {
-		fmt.Fprintf(&b, `    location / {
-        proxy_pass %s;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection %s;
-`, s.Target, conn)
-		if strings.HasPrefix(s.Target, "https://") {
-			b.WriteString(`        proxy_ssl_server_name on;
-        proxy_ssl_verify on;
-        proxy_ssl_verify_depth 4;
-        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-`)
+    location / { %stry_files $uri $uri/ %s; }
+`, s.Target, index, cache, fallback)
+	case "redirect":
+		target := s.Target
+		if s.KeepURI {
+			target = strings.TrimSuffix(target, "/") + "$request_uri"
 		}
-		b.WriteString("    }\n")
+		fmt.Fprintf(&b, "    location / { return %d %s; }\n", s.RedirectCode, target)
+	case "proxy":
+		if !rootProxy {
+			b.WriteString("    location / { return 404; }\n")
+		}
 	}
 	b.WriteString("}\n")
+	if b.Len() > maxConfigSize {
+		return nil, errors.New("配置超过 128 KiB，请减少代理规则或缩短路径")
+	}
 	return b.Bytes(), nil
 }
 
 func configPath(domain string) string {
 	return filepath.Join(configDir, prefix+domain+".conf")
-}
-
-func readSite(name, domain string) (site, []byte, error) {
-	var s site
-	fi, err := os.Lstat(name)
-	if err != nil {
-		return s, nil, err
-	}
-	if !fi.Mode().IsRegular() || fi.Size() > 16<<10 {
-		return s, nil, errors.New("网站配置并非普通文件或文件过大")
-	}
-	data, err := os.ReadFile(name)
-	if err != nil {
-		return s, nil, err
-	}
-	header, _, _ := bytes.Cut(data, []byte("\n"))
-	if !bytes.HasPrefix(header, []byte(marker)) || json.Unmarshal(header[len(marker):], &s) != nil || s.Domain != domain {
-		return site{}, nil, errors.New("无法确认网站配置归属")
-	}
-	check, err := s.render()
-	if err != nil || !bytes.Equal(check, data) {
-		return site{}, nil, errors.New("配置已被手工修改，为保护更改，已暂停管理")
-	}
-	return s, data, nil
 }
 
 // Use the same directory for staging so the validated version is never
@@ -223,7 +301,7 @@ func commitConfig(name string, before, after []byte, apply func() error) error {
 	if before != nil {
 		cur, err := os.ReadFile(name)
 		if err != nil || !bytes.Equal(cur, before) {
-			return errors.New("网站配置已变化，请刷新后重试")
+			return errSiteChanged
 		}
 	}
 	if err := replaceFile(name, after, before == nil); err != nil {
@@ -286,9 +364,14 @@ func changeSite(ctx context.Context, s site, old []byte, remove bool) error {
 	var next []byte
 	domain := s.Domain
 	if !remove {
-		data, err := s.render()
+		data, err := renderChange(s, old)
 		if err != nil {
 			return err
+		}
+		if old == nil {
+			if err := os.MkdirAll(configDir, 0755); err != nil {
+				return err
+			}
 		}
 		if s.Kind == "static" {
 			if err := ensureRoot(s.Target); err != nil {
@@ -302,7 +385,22 @@ func changeSite(ctx context.Context, s site, old []byte, remove bool) error {
 	return commitConfig(configPath(s.Domain), old, next, func() error { return checkAndReload(ctx, domain) })
 }
 
-func tailLog(name string) (string, error) {
+func logLines(value string) (int, error) {
+	switch value {
+	case "50":
+		return 50, nil
+	case "", "200":
+		return 200, nil
+	case "500":
+		return 500, nil
+	case "1000":
+		return 1000, nil
+	default:
+		return 0, errors.New("请选择有效的日志行数")
+	}
+}
+
+func tailLog(name string, count int) (string, error) {
 	info, err := os.Lstat(name)
 	if os.IsNotExist(err) {
 		return "", nil
@@ -318,7 +416,7 @@ func tailLog(name string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	const bound = 96 << 10
+	bound := int64(min(512<<10, max(96<<10, count*512)))
 	if info.Size() > bound {
 		if _, err := f.Seek(-bound, io.SeekEnd); err != nil {
 			return "", err
@@ -326,8 +424,8 @@ func tailLog(name string) (string, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, bound))
 	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if len(lines) > 200 {
-		lines = lines[len(lines)-200:]
+	if len(lines) > count {
+		lines = lines[len(lines)-count:]
 	}
 	return strings.Join(lines, "\n"), err
 }

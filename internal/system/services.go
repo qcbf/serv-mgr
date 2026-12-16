@@ -87,6 +87,11 @@ func failInfo(r *http.Request) (data, error) {
 	}
 	d["jail"] = name
 	d["status"] = jailStatus(status)
+	if current, err := readJail(ctx, name); err != nil {
+		d["policyError"] = err.Error()
+	} else {
+		d["policy"], d["version"], d["override"] = current.policy, current.version(), current.body != ""
+	}
 	return d, nil
 }
 
@@ -106,6 +111,8 @@ func changeFail(ctx context.Context, c change) error {
 			return err
 		}
 		return run(ctx, "fail2ban-client", "reload")
+	case "policy", "reset-policy":
+		return changeJail(ctx, c)
 	case "ban", "unban":
 		ip, err := netip.ParseAddr(c.Value)
 		if err != nil || ip.Zone() != "" || !jailPattern.MatchString(c.Name) {

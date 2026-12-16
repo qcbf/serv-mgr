@@ -3,16 +3,21 @@ package services
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestSiteRender(t *testing.T) {
@@ -82,7 +87,7 @@ func TestSiteTransitions(t *testing.T) {
 	if err := commitConfig(name, nil, old, pass); err == nil {
 		t.Fatal("must not overwrite")
 	}
-	if got, _, err := readSite(name, s.Domain); err != nil || got != s {
+	if got, _, err := readSite(name, s.Domain); err != nil || !reflect.DeepEqual(got, s) {
 		t.Fatal("metadata", got, err)
 	}
 	for _, next := range [][]byte{[]byte("changed"), nil} {
@@ -97,8 +102,8 @@ func TestSiteTransitions(t *testing.T) {
 	if err := os.WriteFile(name, append(old, '#'), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := readSite(name, s.Domain); err == nil {
-		t.Fatal("hand-edited data must be preserved")
+	if _, raw, err := readSite(name, s.Domain); err != nil || !bytes.Equal(raw, append(old, '#')) {
+		t.Fatal("hand-edited data must be preserved", err)
 	}
 	if err := commitConfig(name, old, nil, pass); err == nil {
 		t.Fatal("concurrent change should block deletion")
@@ -131,6 +136,15 @@ func TestSiteShortcuts(t *testing.T) {
 }
 
 func TestLogBounds(t *testing.T) {
+	params, err := dockerLogParams(url.Values{"tail": {"500"}, "stream": {"stderr"}, "timestamps": {"0"}})
+	if err != nil || params != "stderr=1&stdout=0&tail=500&timestamps=0" {
+		t.Fatal(params, err)
+	}
+	for _, q := range []url.Values{{"tail": {"1001"}}, {"tail": {"all"}}, {"stream": {"other"}}} {
+		if _, err := dockerLogParams(q); err == nil {
+			t.Fatal("invalid log query accepted", q)
+		}
+	}
 	var frames bytes.Buffer
 	for _, line := range []string{"one", "two"} {
 		frames.Write([]byte{1, 0, 0, 0})
@@ -151,7 +165,7 @@ func TestLogBounds(t *testing.T) {
 	if err := os.WriteFile(name, []byte(large+"\n"+strings.Repeat("ok\n", 201)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := tailLog(name); err != nil || got != strings.TrimSuffix(strings.Repeat("ok\n", 200), "\n") {
+	if got, err := tailLog(name, 200); err != nil || got != strings.TrimSuffix(strings.Repeat("ok\n", 200), "\n") {
 		t.Fatal("tail", err)
 	}
 }
@@ -289,10 +303,15 @@ func TestReadOnlyPreview(t *testing.T) {
 		t.Skip("Windows preview test")
 	}
 	mux := http.NewServeMux()
-	if err := Register(context.Background(), mux, nil); err != nil {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, resource := range []string{"docker/containers", "sites/list"} {
+	defer db.Close()
+	if err := Register(t.Context(), mux, db); err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"docker/containers", "sites/list", "sites/certificates"} {
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, httptest.NewRequest("GET", "/api/"+resource, nil))
 		if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"installed":false`) {

@@ -46,7 +46,7 @@ type systemdStub struct {
 
 func stub(t *testing.T) *systemdStub {
 	t.Helper()
-	m := &Manager{path: filepath.Join(t.TempDir(), unit), expected: templateText(t), privileged: true, handoff: make(chan struct{})}
+	m := &Manager{path: filepath.Join(t.TempDir(), unit), expected: templateText(t), privileged: true, handoff: make(chan struct{}), updated: make(chan struct{})}
 	fake := &systemdStub{m: m}
 	m.systemctl = fake.run
 	return fake
@@ -87,7 +87,7 @@ func (f *systemdStub) post(body string) int {
 	r := httptest.NewRequest(http.MethodPost, "/api/daemon", strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	mux := http.NewServeMux()
-	f.m.Register(mux)
+	f.m.Register(mux, "test")
 	mux.ServeHTTP(w, r)
 	return w.Code
 }

@@ -28,12 +28,20 @@ type status struct {
 	Issue       string `json:"issue,omitempty"`
 }
 
-func Register(_ context.Context, mux *http.ServeMux, _ *sql.DB) error {
+func Register(ctx context.Context, mux *http.ServeMux, db *sql.DB) error {
 	var dockerWrite, siteWrite sync.Mutex
+	certs, err := newCertificateManager(ctx, db, &siteWrite)
+	if err != nil {
+		return err
+	}
 	mux.HandleFunc("GET /api/docker/{section}", dockerList)
 	mux.HandleFunc("POST /api/docker/action", mutate(&dockerWrite, dockerAction))
-	mux.HandleFunc("GET /api/sites/{section}", sitesList)
+	mux.HandleFunc("GET /api/sites/{section}", certs.sitesList)
 	mux.HandleFunc("POST /api/sites/action", mutate(&siteWrite, sitesAction))
+	mux.HandleFunc("POST /api/sites/certificate-action", mutate(&siteWrite, certs.action))
+	if linux {
+		go certs.run(ctx)
+	}
 	return nil
 }
 

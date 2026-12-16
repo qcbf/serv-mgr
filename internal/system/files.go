@@ -334,6 +334,13 @@ func storeText(p, content, version string, mode os.FileMode) error {
 	return commitFile(d, name, strings.NewReader(content), version, mode)
 }
 
+// ReadConfigText and UpdateConfigText share the file editor's no-symlink,
+// revision and permission checks with service-specific config editors.
+func ReadConfigText(path string) (string, error) { return loadText(path) }
+func UpdateConfigText(path, before, after string) error {
+	return storeText(path, after, digest(before), 0600)
+}
+
 func changeFile(_ context.Context, c change) error {
 	if protected(c.Path) && !(c.Action == "save" && c.EditSystem && c.Version != "" && c.Path != swapPath) {
 		return errors.New("请在编辑器中选择编辑系统文件")

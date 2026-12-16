@@ -170,7 +170,12 @@ func dockerList(w http.ResponseWriter, r *http.Request) {
 				err = errors.New("容器 ID 无效")
 				break
 			}
-			err = d.request("GET", "/containers/"+id+"/logs?stdout=1&stderr=1&tail=200&timestamps=1", nil, func(body io.Reader) error {
+			params, e := dockerLogParams(r.URL.Query())
+			if e != nil {
+				err = e
+				break
+			}
+			err = d.request("GET", "/containers/"+id+"/logs?"+params, nil, func(body io.Reader) error {
 				var e error
 				items, e = logText(body)
 				return e
@@ -185,6 +190,27 @@ func dockerList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, map[string]any{"status": s, "items": items})
+}
+
+func dockerLogParams(q url.Values) (string, error) {
+	n, err := logLines(q.Get("tail"))
+	if err != nil {
+		return "", err
+	}
+	values := url.Values{"stdout": {"1"}, "stderr": {"1"}, "tail": {strconv.Itoa(n)}, "timestamps": {"1"}}
+	switch q.Get("stream") {
+	case "", "both":
+	case "stderr":
+		values.Set("stdout", "0")
+	case "stdout":
+		values.Set("stderr", "0")
+	default:
+		return "", errors.New("日志输出类型无效")
+	}
+	if q.Get("timestamps") == "0" {
+		values.Set("timestamps", "0")
+	}
+	return values.Encode(), nil
 }
 
 // TTY logs are plain bytes. Other containers use Docker's 8-byte multiplex header.

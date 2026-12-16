@@ -22,21 +22,22 @@ type data = map[string]any
 
 // No user-supplied field is interpreted as a shell command.
 type change struct {
-	Action     string `json:"action"`
-	Confirm    bool   `json:"confirm"`
-	EditSystem bool   `json:"editSystem"`
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Value      string `json:"value"`
-	Version    string `json:"version"`
-	Size       int    `json:"size"`
-	Persist    bool   `json:"persist"`
-	Mode       string `json:"mode"`
-	RootLogin  string `json:"rootLogin"`
-	Port       int    `json:"port"`
-	Interval   *int   `json:"interval"`
-	Count      *int   `json:"count"`
-	Passphrase string `json:"passphrase"`
+	Action     string      `json:"action"`
+	Confirm    bool        `json:"confirm"`
+	EditSystem bool        `json:"editSystem"`
+	Name       string      `json:"name"`
+	Path       string      `json:"path"`
+	Value      string      `json:"value"`
+	Version    string      `json:"version"`
+	Size       int         `json:"size"`
+	Persist    bool        `json:"persist"`
+	Mode       string      `json:"mode"`
+	RootLogin  string      `json:"rootLogin"`
+	Port       int         `json:"port"`
+	Interval   *int        `json:"interval"`
+	Count      *int        `json:"count"`
+	Passphrase string      `json:"passphrase"`
+	Policy     *jailPolicy `json:"policy"`
 }
 
 type section struct {
@@ -44,7 +45,17 @@ type section struct {
 	write func(context.Context, change) error
 }
 
-func Register(lifetime context.Context, mux *http.ServeMux, _ *sql.DB) error {
+func Register(lifetime context.Context, mux *http.ServeMux, db *sql.DB) error {
+	// Serialize system writes, including asynchronous and scheduled cleanup.
+	var lock sync.Mutex
+	cleaner, err := newCleanupManager(lifetime, db, &lock)
+	if err != nil {
+		return err
+	}
+	if db != nil && runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		go cleaner.loop()
+	}
+	mux.HandleFunc("POST /api/system/cleanup", cleaner.handle)
 	sections := map[string]section{
 		"host":     {hostInfo, changeHost},
 		"network":  {networkInfo, changeNetwork},
@@ -53,10 +64,8 @@ func Register(lifetime context.Context, mux *http.ServeMux, _ *sql.DB) error {
 		"ssh":      {sshInfo, changeSSH},
 		"fail2ban": {failInfo, changeFail},
 		"swap":     {swapInfo, changeSwap},
+		"cleanup":  {cleaner.read, nil},
 	}
-	// Serialise mutations. Even when there are multiple open tabs, at most
-	// one package manager, swap allocator or config writer may be active.
-	var lock sync.Mutex
 	reads := make(chan struct{}, 4)
 	mux.HandleFunc("GET /api/system/{section}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("section")
@@ -78,6 +87,10 @@ func Register(lifetime context.Context, mux *http.ServeMux, _ *sql.DB) error {
 		}
 		if name == "download" {
 			download(w, r)
+			return
+		}
+		if name == "cleanup" && r.URL.Query().Has("manifest") {
+			cleaner.download(w, r)
 			return
 		}
 		result, err := s.read(r)

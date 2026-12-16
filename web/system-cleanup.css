@@ -1,0 +1,237 @@
+.clean-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(345px, 31%, 490px);
+  align-items: start;
+  gap: var(--gap);
+}
+.clean-layout > *,
+.clean-row details,
+.clean-label {
+  min-width: 0;
+}
+.clean-layout b {
+  font-weight: 550;
+}
+.clean-layout .sys-checkbox,
+.clean-layout input[type='checkbox']:enabled {
+  cursor: pointer;
+  gap: 6px;
+}
+.clean-layout input[type='checkbox'] {
+  flex-shrink: 0;
+}
+#clean-scan input {
+  width: 72px;
+  margin: 0 3px;
+}
+.clean-result {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 15px;
+  flex-wrap: wrap;
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  background: var(--tint);
+  color: var(--muted);
+  border-radius: 5px;
+}
+.clean-result strong {
+  font-size: 16px;
+  color: var(--primary);
+}
+.clean-result code {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.clean-result progress {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--primary);
+}
+.clean-list {
+  margin-top: 10px;
+}
+.clean-row,
+.clean-columns,
+.clean-row summary,
+.clean-empty,
+.clean-label,
+.clean-samples > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.clean-row {
+  padding: 9px 5px;
+  border-top: 1px solid var(--line);
+}
+.clean-label b {
+  min-width: 132px;
+}
+.clean-label span,
+.clean-sizes,
+.clean-history,
+.clean-samples {
+  color: var(--muted);
+  font-size: 12px;
+}
+.clean-ready .clean-label {
+  flex-direction: column;
+  align-items: start;
+  gap: 2px;
+}
+.clean-ready .clean-row {
+  padding: 7px 5px;
+}
+.clean-row details,
+.clean-empty {
+  flex: 1;
+}
+.clean-row summary,
+.clean-history summary {
+  list-style: none;
+  cursor: pointer;
+}
+.clean-row summary:hover b,
+.clean-history summary:hover {
+  color: var(--primary);
+}
+.clean-row summary svg {
+  color: var(--muted);
+}
+.clean-row details[open] svg {
+  transform: rotate(180deg);
+}
+.clean-sizes {
+  display: grid;
+  grid-template-columns: 85px 70px 85px;
+  text-align: right;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.clean-sizes b {
+  color: var(--green);
+  font-size: 13px;
+}
+.clean-empty .clean-sizes b {
+  color: var(--muted);
+  font-weight: 400;
+}
+.clean-columns {
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--muted);
+  padding: 6px 5px;
+}
+.clean-empty,
+.clean-columns {
+  padding-right: 25px;
+}
+.clean-columns {
+  padding-right: 30px;
+}
+.clean-samples {
+  background: var(--raised);
+  padding: 8px 10px;
+  margin: 6px 0 3px;
+  border-radius: 4px;
+}
+.clean-samples > div {
+  margin-top: 4px;
+  justify-content: space-between;
+}
+.clean-samples code {
+  overflow-wrap: anywhere;
+}
+.clean-samples span {
+  white-space: nowrap;
+}
+.clean-selection {
+  border-top: 1px solid var(--border);
+  padding-top: 9px;
+  margin-top: 2px;
+}
+.clean-fields {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr 1fr;
+  gap: var(--gap);
+  margin: 4px 0;
+}
+.clean-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.clean-history {
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+.clean-history summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: space-between;
+}
+.clean-history b {
+  color: var(--text);
+}
+.clean-issues summary {
+  color: var(--red);
+}
+@media (max-width: 980px) {
+  .clean-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .clean-options {
+    grid-template-columns: repeat(auto-fit, minmax(146px, 1fr));
+  }
+}
+@media (max-width: 630px) {
+  .clean-label {
+    flex-direction: column;
+    align-items: start;
+    gap: 2px;
+  }
+  .clean-row summary,
+  .clean-empty {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .clean-row summary svg {
+    margin-left: auto;
+  }
+  .clean-ready .clean-label {
+    flex: 1;
+  }
+  .clean-sizes {
+    order: 1;
+    grid-template-columns: 1fr 1fr 1fr;
+    width: 100%;
+    text-align: left;
+  }
+  .clean-sizes > :nth-child(2) {
+    text-align: center;
+  }
+  .clean-sizes > :last-child {
+    text-align: right;
+  }
+  .clean-empty,
+  .clean-columns {
+    padding-right: 0;
+  }
+  .clean-columns {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-right: 5px;
+  }
+  .clean-columns .clean-sizes {
+    padding-left: 26px;
+  }
+  .clean-fields {
+    grid-template-columns: 1fr 1.5fr 1fr;
+  }
+  .clean-fields input {
+    padding-inline: 5px;
+  }
+}

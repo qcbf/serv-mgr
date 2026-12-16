@@ -339,7 +339,170 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
 }
+.svc-cert-fields {
+  display: grid;
+  gap: 8px;
+}
+.svc-cert-fields .svc-between {
+  align-items: flex-end;
+  gap: 10px;
+}
+.svc-cert-fields .svc-between > label {
+  flex: 1 1 180px;
+}
+.svc-cert-fields .svc-between > button {
+  margin-bottom: 5px;
+}
+.svc .svc-cert-danger,
+.svc-card > .svc-ops .svc-danger {
+  color: var(--red);
+}
+.svc-cert-error {
+  margin-top: 3px;
+}
+.svc-cert-error summary {
+  color: var(--red);
+  cursor: pointer;
+}
+.svc-dns-account {
+  overflow-wrap: anywhere;
+  padding: 5px 0 9px;
+  border-bottom: 1px solid var(--border);
+}
+.site-mapping a {
+  font-family: ui-monospace, Consolas, monospace;
+}
+.svc-dialog:has(.site-fields) {
+  width: min(680px, calc(100vw - 28px));
+}
+.svc-dialog:has(.site-code) {
+  width: min(1000px, calc(100vw - 28px));
+}
+.svc-dialog:has(.site-fields, .site-code) :is(.svc-bar, .svc-footer) {
+  position: sticky;
+  background: var(--surface);
+  z-index: 1;
+  padding: 10px 14px;
+}
+.svc-dialog:has(.site-fields, .site-code) .svc-bar {
+  top: 0;
+}
+.svc-dialog:has(.site-fields, .site-code) .svc-footer {
+  bottom: 0;
+}
+.svc-dialog:has(.site-fields) .svc-footer button:first-child {
+  margin-right: auto;
+}
+.site-fields,
+.site-fields fieldset,
+.site-fields [data-rules],
+.site-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.site-fields fieldset,
+.site-options {
+  margin: 0;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.site-fields [data-rules]:empty {
+  display: none;
+}
+.site-route {
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+}
+.site-route-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 2.4fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.site-route-head > svg {
+  margin-bottom: 8px;
+  color: var(--muted);
+}
+.site-route-head button:hover {
+  color: var(--red);
+}
+.site-route-mode {
+  display: flex;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+}
+.site-fields details .svc-ops {
+  margin-top: 12px;
+  gap: 14px;
+}
+.site-config-tools code {
+  overflow-wrap: anywhere;
+}
+.site-code {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  background: #252e3a;
+  border-radius: 6px;
+  height: clamp(220px, 55dvh, 730px);
+}
+.site-code pre,
+.site-code textarea {
+  margin: 0;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  padding: 12px;
+  tab-size: 4;
+  font:
+    13px/21px ui-monospace,
+    Consolas,
+    monospace;
+}
+.site-code pre {
+  text-align: right;
+  overflow: hidden;
+  color: #9aaec3;
+  border-right: 1px solid #435061;
+  padding-bottom: 36px;
+  user-select: none;
+}
+.site-code textarea {
+  background: transparent;
+  color: #e2e5ec;
+  resize: none;
+  outline-offset: -2px;
+}
 @media (max-width: 640px) {
+  .site-fields .svc-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .site-route-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .site-route-head > svg {
+    display: none;
+  }
+  .site-route-head label:nth-of-type(2) {
+    grid-row: 2;
+    grid-column: 1/-1;
+  }
+  .svc-dialog:has(.site-fields) .svc-footer {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .svc-dialog:has(.site-fields) .svc-footer button {
+    padding-inline: 8px;
+  }
+  .site-code pre,
+  .site-code textarea {
+    padding-inline: 6px;
+  }
   .svc {
     gap: 12px;
   }

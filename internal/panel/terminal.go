@@ -85,6 +85,11 @@ func (a *App) connect(w http.ResponseWriter, r *http.Request, s *session) {
 		cmd = exec.CommandContext(ctx, "tmux", "-L", "servmgr", "new-session", "-A", "-s", "sm_"+id)
 	}
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	// Minimal systemd services often have no locale. Use a UTF-8 character
+	// set for readline and tmux while preserving configured user locales.
+	if lang := os.Getenv("LANG"); (lang == "" || lang == "C" || lang == "POSIX") && os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" {
+		cmd.Env = append(cmd.Env, "LC_CTYPE=C.UTF-8")
+	}
 	if dir, err := os.UserHomeDir(); err == nil {
 		if _, err := os.Stat(dir); err == nil {
 			cmd.Dir = dir

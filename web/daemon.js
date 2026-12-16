@@ -1,4 +1,5 @@
-import { $, $$, icon, esc, confirmAction, toast } from './ui.js'
+import { $, $$, icon, esc, bytes, confirmAction, toast } from './ui.js'
+import { request } from './request.js'
 
 const actions = {
   upgrade: [
@@ -96,23 +97,91 @@ function view(s) {
  </div>`
 }
 
-async function reconnect(root) {
-  root.innerHTML = `<section class="card pad stack"><h2>等待 systemd 启动面板</h2><p role="status">正在恢复连接。启动后需要重新登录。</p>
- <p>若更改过面板端口或监听地址，请使用新地址访问。</p><div><a class="btn" href="/settings/daemon">重新连接</a></div></section>`
+async function reconnect(root, updating = false) {
+  const title = updating ? '程序已替换，正在等待面板重启' : '等待 systemd 启动面板'
+  root.innerHTML = `<section class="card pad stack"><h2>${title}</h2><p role="status">正在恢复连接。启动后需要重新登录。</p>
+ <p>若更改过面板端口或监听地址，请使用新地址访问。</p><div><a class="btn" href="${esc(location.pathname)}">重新连接</a></div></section>`
+  const status = $('[role=status]', root)
+  let lastError
   for (let i = 0; i < 35; i++) {
     await new Promise((resolve) => setTimeout(resolve, 1000))
     try {
-      const response = await fetch('/api/session', { cache: 'no-store', signal: AbortSignal.timeout(2500) })
-      if (response.ok && (await response.json()).authenticated === false) {
-        location.replace('/settings/daemon')
+      const session = await request('/api/session', { signal: AbortSignal.timeout(2500) })
+      if (session.authenticated === false) {
+        location.reload()
         return
       }
-    } catch {
-      /* The listener is briefly unavailable during handoff. */
+      lastError = '原会话仍然有效，面板可能尚未退出。'
+    } catch (err) {
+      lastError = err.message
+    }
+    status.textContent = `正在重连（${i + 1}/35）　${lastError}`
+  }
+  status.className = 'error'
+  status.textContent =
+    lastError +
+    (updating
+      ? '暂时无法连接。请检查 systemd 服务或 Docker 容器的重启策略和日志。未配置自动重启时，请手动启动面板。'
+      : '暂时无法连接。请通过 SSH 检查 systemctl status serv-mgr.service 和面板监听地址。')
+}
+
+export async function renderUpdate(root, api) {
+  const info = await api('/api/update')
+  const limit = bytes(info.maxBytes)
+  root.innerHTML = `<section class="card stack settings-card update-page">
+ <div class="row actions"><h2>${icon('refresh-cw', 16)}当前版本</h2><strong id="current-version">${esc(info.version)}</strong><span class="muted">${esc(info.platform)}</span></div>
+ <p>程序路径　<code>${esc(info.executable)}</code></p>
+ <hr>
+ <div><h2>${icon('upload', 16)}本地更新</h2>
+ <p>请选择来源可信、与当前平台匹配的 ZIP 包（最大 ${limit}）。更新仅替换面板程序，保留数据和配置。</p></div>
+ <div class="notice">${info.supported ? '请先确认 systemd 或 Docker 已开启自动重启。更新会断开所有终端和登录会话。' : '本地更新仅支持 Linux。'}</div>
+ <div class="row actions" ${info.supported ? '' : 'hidden'}>
+ <input type="file" hidden accept=".zip,application/zip" id="update-file">
+ <button id="update-pick">${icon('folder', 15)}选择 ZIP 包</button>
+ <span id="update-name" class="muted">未选择文件</span>
+ <button class="primary" disabled>${icon('upload', 15)}上传并更新</button></div>
+ <span role="status" class="muted" hidden></span></section>`
+  if (!info.supported) return
+  const input = $('#update-file', root)
+  const pick = $('#update-pick', root)
+  const submit = $('button.primary', root)
+  const status = $('[role=status]', root)
+  function message(text, error = false) {
+    status.textContent = text
+    status.hidden = !text
+    status.className = error ? 'error' : 'muted'
+  }
+  pick.onclick = () => input.click()
+  input.onchange = () => {
+    const file = input.files[0]
+    $('#update-name', root).textContent = file ? `${file.name}（${bytes(file.size)}）` : '未选择文件'
+    submit.disabled = true
+    message('')
+    if (!file) return
+    if (!/\.zip$/i.test(file.name) || !file.size) return message('请选择有效的 ZIP 文件。', true)
+    if (file.size > info.maxBytes) return message(`更新包不能超过 ${limit}。`, true)
+    submit.disabled = false
+  }
+  submit.onclick = async () => {
+    const file = input.files[0]
+    if (!file || submit.disabled) return
+    pick.disabled = submit.disabled = true
+    message(`正在上传并校验 ${file.name}（${bytes(file.size)}），请勿关闭页面…`)
+    try {
+      const result = await api('/api/update?confirm=1', file)
+      if (!result?.restarting) throw Error('未收到重启确认，请刷新页面检查版本后再决定是否重试。')
+      await reconnect(root, true)
+    } catch (err) {
+      const hint =
+        err.status === 413
+          ? `当前 ZIP 为 ${bytes(file.size)}。可在面板站点设置 client_max_body_size 32m; 并重载 Nginx，或直连面板上传。`
+          : err.uncertain
+            ? '更新结果未知，请重新连接并核对版本，避免重复上传。'
+            : ''
+      message(err.message + ' ' + hint, true)
+      pick.disabled = submit.disabled = false
     }
   }
-  $('[role=status]', root).textContent =
-    '暂时无法连接。请通过 SSH 检查 systemctl status serv-mgr.service 和面板监听地址。'
 }
 
 export async function renderDaemon(root, api) {

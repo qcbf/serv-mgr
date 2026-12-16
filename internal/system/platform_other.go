@@ -2,7 +2,21 @@
 
 package system
 
-import "os"
+import (
+	"context"
+	"net/http"
+	"os"
+)
+
+func (*cleanupManager) download(http.ResponseWriter, *http.Request) {}
+
+func (*cleanupManager) scan(context.Context, *cleanupJob) (*os.File, error) {
+	return nil, os.ErrInvalid
+}
+
+func (*cleanupManager) remove(context.Context, *cleanupJob, *os.File) error {
+	return os.ErrInvalid
+}
 
 // The HTTP handlers reject unsupported platforms before reaching these stubs.
 // Keep the pure parsers and temporary-file tests portable.

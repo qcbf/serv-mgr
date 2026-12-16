@@ -17,6 +17,7 @@ const select = (key, label, val, opts) =>
 const grid = (fields) => `<div class="formgrid">${fields.join('')}</div>`
 export async function render(root, tab, api, session, menus) {
   if (tab === 'daemon') return (await import('./daemon.js')).renderDaemon(root, api)
+  if (tab === 'update') return (await import('./daemon.js')).renderUpdate(root, api)
   let cfg = session.config,
     body = ''
   if (tab === 'general') {
@@ -30,12 +31,23 @@ export async function render(root, tab, api, session, menus) {
       grid([field('name', '面板显示名称', cfg.name, ''), select('home', '默认访问页面', cfg.home, homes)]) +
       '<hr>' +
       header('user-round', '登录与会话', '填 0 表示不限。修改有效期后，当前会话会立即更新。') +
-      grid([
-        number(cfg, 'hours', '登录有效期（小时）', 0),
-        number(cfg, 'sessionLimit', '同时登录数', 0),
-        number(cfg, 'loginAttempts', '每个 IP 每分钟允许失败次数', 0),
-      ]) +
+      grid([number(cfg, 'hours', '登录有效期（小时）', 0), number(cfg, 'sessionLimit', '同时登录数', 0)]) +
       '<hr>' +
+      header(
+        'shield',
+        '面板登录防护',
+        '从首次失败开始计时，窗口内达到次数即封禁该 IP。登录成功清零。封禁只影响面板密码验证，已登录会话仍可用。',
+      ) +
+      grid([
+        number(cfg, 'loginAttempts', '失败次数', 0, null, '填 0 关闭防护并清除封禁。'),
+        number(cfg, 'loginWindowMinutes', '统计窗口（分钟）', 1),
+        number(cfg, 'loginBanMinutes', '封禁时长（分钟）', 1),
+      ]) +
+      `<div class="formgrid"><label class="full">可信反向代理 IP（可选）
+      <input name="trustedProxy" value="${esc(cfg.trustedProxy)}" maxlength="45" placeholder="留空直接使用连接来源 IP">
+      <small>仅当该代理会覆盖 X-Real-IP 时填写它的直连 IP。同机 Nginx 通常为 127.0.0.1。未配置时，经过同一代理的用户共用失败计数。</small></label></div>
+      <div class="between"><p data-client></p><button type="button" data-refresh-bans>刷新封禁列表</button></div>
+      <div data-bans></div><hr>` +
       header(
         'globe',
         '访问地址',
@@ -90,7 +102,45 @@ export async function render(root, tab, api, session, menus) {
   root.innerHTML = `<form class="card stack settings-card">
  ${body}<hr><div class="row actions"><button class="primary">${icon('save', 16)} 保存设置</button><span class="muted" role="status"></span></div></form>`
   const form = $('form', root)
+  async function bans() {
+    const list = $('[data-bans]', form)
+    const refresh = $('[data-refresh-bans]', form)
+    refresh.disabled = true
+    try {
+      const { current, items } = await api('/api/login-bans')
+      $('[data-client]', form).textContent = '当前来源 ' + current + '　已封禁 ' + items.length + ' 个 IP'
+      list.innerHTML = items
+        .map(
+          ({ ip, count, until }, i) => `<div class="between login-ban">
+        <code>${esc(ip)}</code><p>失败 ${count} 次 · ${new Date(until).toLocaleString('zh-CN', { hour12: false })} 解封</p>
+        <button type="button" data-unban="${i}">解除封禁</button></div>`,
+        )
+        .join('')
+      list.hidden = !items.length
+      list.onclick = async (event) => {
+        const button = event.target.closest('[data-unban]')
+        if (!button) return
+        const { ip, until } = items[button.dataset.unban]
+        if (!(await confirmAction('解除封禁', '允许 ' + ip + ' 再次尝试登录面板？', '解封'))) return
+        button.disabled = true
+        try {
+          await api('/api/login-bans', { ip, until })
+          toast('已解除封禁')
+        } catch (err) {
+          toast(err.message, 'error')
+        }
+        await bans()
+      }
+    } catch (err) {
+      list.hidden = false
+      list.textContent = err.message
+    } finally {
+      refresh.disabled = false
+    }
+  }
   if (tab === 'general') {
+    $('[data-refresh-bans]', form).onclick = bans
+    bans()
     const mode = $('#bind-mode', form),
       bind = form.elements.bind,
       port = form.elements.port
@@ -135,6 +185,17 @@ export async function render(root, tab, api, session, menus) {
         change[k] = typeof cfg[k] === 'number' ? Number(v) : typeof cfg[k] === 'boolean' ? v === 'true' : v
       }
       if (
+        tab === 'general' &&
+        change.loginAttempts === 0 &&
+        cfg.loginAttempts > 0 &&
+        !(await confirmAction(
+          '关闭登录防护',
+          '将立即解除所有面板登录封禁，并停止限制密码尝试次数。',
+          '确认关闭',
+        ))
+      )
+        return
+      if (
         ((change.bind && change.bind !== cfg.bind) || (change.port && change.port !== cfg.port)) &&
         !(await confirmAction(
           '更改面板地址',
@@ -153,7 +214,10 @@ export async function render(root, tab, api, session, menus) {
       const changedAddress = tab === 'general' && (change.port !== cfg.port || change.bind !== cfg.bind)
       cfg = await api(monitor ? '/api/monitor/settings' : '/api/settings', change)
       state.textContent = changedAddress ? '已保存，监听地址和端口在重启服务后生效。' : '已保存'
-      if (tab === 'general') $('.brand b').textContent = cfg.name
+      if (tab === 'general') {
+        $('.brand b').textContent = cfg.name
+        await bans()
+      }
       toast('设置已保存')
     } catch (err) {
       toast(err.message, 'error')

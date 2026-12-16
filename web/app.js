@@ -1,4 +1,5 @@
 import { icon, esc, $, toast, reveal, confirmAction } from './ui.js'
+import { request } from './request.js'
 
 const menus = {
   overview: ['概览', 'layout-dashboard', { status: '服务器状态', traffic: '流量统计', pressure: '内存压力' }],
@@ -15,6 +16,7 @@ const menus = {
       ssh: 'SSH 登录',
       fail2ban: '登录防护',
       swap: '交换空间',
+      cleanup: '清理',
     },
   ],
   settings: [
@@ -25,6 +27,7 @@ const menus = {
       daemon: '面板守护',
       monitor: '监控与流量',
       security: '登录密码',
+      update: '更新',
     },
   ],
 }
@@ -32,7 +35,7 @@ const app = $('#app')
 let session
 async function api(path, data, decode) {
   const headers = {}
-  const opts = { headers, credentials: 'same-origin', cache: 'no-store' }
+  const opts = { headers }
   if (data !== undefined) {
     opts.method = 'POST'
     if (session?.csrf) headers['X-CSRF-Token'] = session.csrf
@@ -42,16 +45,12 @@ async function api(path, data, decode) {
       opts.body = JSON.stringify(data)
     }
   }
-  const res = await fetch(path, opts)
-  if (res.status === 401 && session?.authenticated && path != '/api/password') {
-    location.reload()
-    throw Error('登录已过期')
+  try {
+    return await request(path, opts, decode)
+  } catch (err) {
+    if (err.sessionExpired && session?.authenticated) location.reload()
+    throw err
   }
-  const result = await (res.ok && decode ? decode(res) : res.json()).catch(() => {
-    throw Error('响应异常，请检查面板连接')
-  })
-  if (!res.ok) throw Error(result?.error || '请求失败')
-  return result
 }
 
 function login() {

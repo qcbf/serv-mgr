@@ -1,6 +1,7 @@
 @import './overview.css';
 @import './services.css';
 @import './system.css';
+@import './system-cleanup.css';
 @import './terminal.css';
 @import './daemon.css';
 @import '@xterm/xterm/css/xterm.css';
@@ -518,6 +519,34 @@ dialog::backdrop {
 }
 .settings-card .actions {
   flex-wrap: wrap;
+}
+.text-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.text-tools input[type='search'] {
+  flex: 1 1 135px;
+  min-width: 95px;
+}
+.text-tools input[inputmode='numeric'] {
+  max-width: 70px;
+}
+.text-tools small {
+  color: var(--muted);
+}
+.login-ban {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.login-ban code,
+.settings-card [data-client] {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 .notice {
   padding: 7px 10px;

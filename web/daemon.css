@@ -1,6 +1,23 @@
 .daemon-page {
   max-width: 1160px;
 }
+.update-page {
+  overflow-wrap: anywhere;
+  gap: 11px;
+}
+.update-page #current-version {
+  color: var(--primary);
+  background: var(--tint);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.update-page h2 {
+  margin: 0;
+}
+#update-name {
+  flex: 1 1 180px;
+  min-width: 0;
+}
 .daemon-page .daemon-head,
 .daemon-actions {
   flex-wrap: wrap;

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
-	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -31,6 +30,7 @@ type session struct {
 type failure struct {
 	first time.Time
 	count int
+	until time.Time
 }
 
 type App struct {
@@ -52,6 +52,9 @@ func New(ctx context.Context, db *sql.DB, dir string, reset bool) (*App, error) 
 	a := &App{ctx: ctx, db: db, sessions: make(map[string]*session), failures: make(map[string]failure),
 		checks: make(chan struct{}, 1), terminals: make(map[*terminal]struct{})}
 	if err := a.load(dir, reset); err != nil {
+		return nil, err
+	}
+	if err := a.loadBans(reset); err != nil {
 		return nil, err
 	}
 	context.AfterFunc(ctx, func() {
@@ -118,7 +121,6 @@ func expireCookie(w http.ResponseWriter) {
 }
 
 func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) bool {
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	select {
 	case a.checks <- struct{}{}:
 		defer func() { <-a.checks }()
@@ -127,17 +129,13 @@ func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) bo
 	}
 	now := time.Now()
 	a.mu.Lock()
-	for ip, f := range a.failures {
-		if now.Sub(f.first) >= time.Minute {
-			delete(a.failures, ip)
-		}
-	}
+	a.expireFailures(now)
+	host := loginIP(r, a.config.TrustedProxy)
 	hash := a.hash
 	f := a.failures[host]
-	blocked := a.config.LoginAttempts > 0 && f.count >= a.config.LoginAttempts
 	a.mu.Unlock()
-	if blocked {
-		httpx.Error(w, 429, "尝试次数过多，请在一分钟后重试")
+	if f.until.After(now) {
+		blockedResponse(w, f.until, now)
 		return false
 	}
 	var ok bool
@@ -148,14 +146,9 @@ func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) bo
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	host = loginIP(r, a.config.TrustedProxy)
 	if !ok || !bytes.Equal(hash, a.hash) {
-		if f.count == 0 {
-			f.first = now
-		}
-		if a.config.LoginAttempts > 0 {
-			f.count++
-			a.failures[host] = f
-		}
+		a.recordFailure(host, time.Now())
 		httpx.Error(w, 401, "密码错误")
 		return false
 	}
@@ -204,13 +197,15 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	// Reverse proxies must preserve Host. Never trust forwarded client addresses.
+	// Reverse proxies must preserve Host. Login IP policy is separate.
 	return origin == "https://"+r.Host || (r.TLS == nil && origin == "http://"+r.Host)
 }
 
 func (a *App) Handler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc("POST /api/settings", a.update)
 	mux.HandleFunc("POST /api/password", a.password)
+	mux.HandleFunc("GET /api/login-bans", a.bans)
+	mux.HandleFunc("POST /api/login-bans", a.unban)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodPost && !sameOrigin(r) {

@@ -4,6 +4,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { icon, esc, $, $$, toast, modal, confirmAction } from './ui.js'
 
 import { prefs, prefsKey, themes } from './terminal-options.js'
+import { bindIME } from './terminal-input.js'
 
 const tool = (id, name, i) =>
   `<button id="term-${id}" title="${name}" aria-label="${name}" class="bare">${icon(i, 16)}</button>`
@@ -13,12 +14,23 @@ const hotkeys = [
   ['Ctrl+C', '\x03'],
   ['Ctrl+D', '\x04'],
   ['Ctrl+L', '\x0c'],
+  ['Ctrl+Z', '\x1a'],
+  ['Home', '\x1b[H'],
+  ['End', '\x1b[F'],
   ['↑', '\x1b[A'],
   ['↓', '\x1b[B'],
   ['←', '\x1b[D'],
   ['→', '\x1b[C'],
 ]
 const encoder = new TextEncoder()
+const searchStyle = {
+  decorations: {
+    matchBorder: '#ca9131',
+    matchOverviewRuler: '#ca9131',
+    activeMatchBorder: '#49a8fc',
+    activeMatchColorOverviewRuler: '#49a8fc',
+  },
+}
 export function render(root, session) {
   const p = prefs()
   if (!session.config.terminal || session.platform !== 'linux') {
@@ -32,18 +44,23 @@ export function render(root, session) {
  ${tool('add', '新建终端', 'plus')}
  <button id="term-tmux" title="使用已安装的 tmux，退出浏览器后保留会话">tmux</button>
  <div class="term-tools">
+ ${tool('draft', '编辑单行命令，插入后手动回车', 'pencil')}${tool('bottom', '回到最新输出', 'arrow-down')}
  ${tool('search', '搜索输出 (Ctrl+Shift+F)', 'search')}${tool('copy', '复制选中内容', 'copy')}${tool('paste', '粘贴', 'clipboard')}${tool('clear', '清空回滚区', 'eraser')}
  ${tool('smaller', '缩小字号', 'minus')}${tool('larger', '放大字号', 'plus')}${tool('full', '切换全屏', 'maximize')}
  <a href="/terminal/settings" target="_blank" rel="noopener" title="终端设置" aria-label="终端设置">${icon('settings', 16)}</a>
  </div></div>
- <div class="term-stage"><div class="term-find" hidden><input type="search" placeholder="搜索终端输出" aria-label="搜索终端输出">${tool('prev', '上一个', 'arrow-up')}${tool('next', '下一个', 'arrow-down')}${tool('dismiss', '关闭搜索', 'x')}</div></div>
+ <div class="term-stage"><div class="term-find" hidden><input type="search" placeholder="搜索终端输出" aria-label="搜索终端输出"><small role="status"></small>${tool('prev', '上一个', 'arrow-up')}${tool('next', '下一个', 'arrow-down')}${tool('dismiss', '关闭搜索', 'x')}</div></div>
+ <form class="term-draft" hidden><input aria-label="单行命令" placeholder="先编辑，再插入终端。不会自动回车" autocomplete="off" spellcheck="false" autocapitalize="off"><button class="primary">插入</button><button type="button" class="bare" aria-label="收起输入栏">${icon('x', 16)}</button></form>
  <div class="term-keys">${hotkeys.map(([name], i) => `<button data-key="${i}">${name}</button>`).join('')}</div>
  <div class="term-foot between"><div class="row"><span id="term-state"></span><button id="term-reconnect" hidden>重新连接</button></div>
  <span class="term-help">Ctrl + Shift + C 复制　 Ctrl + Shift + V 粘贴　·　${session.config.idleMinutes ? '空闲 ' + session.config.idleMinutes + ' 分钟断开' : '空闲不断开'}</span><span id="term-size"></span></div>
  </section>`
   const shell = $('.terminal-shell'),
     stage = $('.term-stage'),
+    draft = $('.term-draft'),
+    line = $('input', draft),
     find = $('.term-find'),
+    matches = $('small', find),
     query = $('input', find)
   let active,
     num = 0
@@ -89,9 +106,19 @@ export function render(root, session) {
     find.hidden = false
     query.focus()
     query.select()
+    lookup()
+  }
+  function lookup() {
+    if (!query.value) {
+      active.search.clearDecorations()
+      matches.textContent = ''
+    } else active.search.findNext(query.value, { ...searchStyle, incremental: true })
   }
   function select(t) {
+    if (!find.hidden && active && tabs.has(active)) active.search.clearDecorations()
     active = t
+    draft.hidden = !t.editing
+    line.value = t.draft || ''
     for (const other of tabs) {
       other.node.hidden = t !== other
       other.label.classList.toggle('chosen', t === other)
@@ -118,8 +145,12 @@ export function render(root, session) {
     ws.onmessage = (e) => term.write(new Uint8Array(e.data))
     ws.onclose = (e) => {
       if (!tabs.has(t) || t.ws !== ws) return
-      t.state = e.reason || '连接已关闭'
-      term.writeln('\r\n\x1b[90m[连接已关闭] ' + (e.reason || '请检查会话有效期和连接上限。') + '\x1b[0m')
+      const hint =
+        e.code === 1006
+          ? '连接意外中断，请检查登录状态、网络和反向代理的 WebSocket 设置。'
+          : '请检查会话有效期和连接上限。'
+      t.state = e.reason || `连接已关闭（${e.code}）`
+      term.writeln(`\r\n\x1b[90m[连接已关闭 · ${e.code}] ${e.reason || hint}\x1b[0m`)
       refresh()
     }
   }
@@ -142,6 +173,8 @@ export function render(root, session) {
       if (tabs.size) select([...tabs].at(-1))
       else {
         active = null
+        draft.hidden = true
+        line.value = ''
         $('#term-state').textContent = '点击 + 打开终端'
         $('#term-state').className = ''
         $('#term-reconnect').hidden = true
@@ -165,11 +198,13 @@ export function render(root, session) {
       lineHeight: 1.18,
       scrollback: p.scrollback,
       cursorBlink: p.blink,
-      allowProposedApi: false,
+      // The search addon's match decorations use xterm's registerDecoration.
+      allowProposedApi: true,
     })
     const t = {
       term,
       tmux,
+      modifyOtherKeys: false,
       fit: new FitAddon(),
       search: new SearchAddon(),
       node: document.createElement('div'),
@@ -177,21 +212,64 @@ export function render(root, session) {
     }
     term.loadAddon(t.fit)
     term.loadAddon(t.search)
+    t.search.onDidChangeResults(({ resultCount, resultIndex }) => {
+      if (active === t && !find.hidden)
+        matches.textContent = !query.value
+          ? ''
+          : !resultCount
+            ? '未找到'
+            : resultIndex < 0
+              ? '超过上限'
+              : resultIndex + 1 + ' / ' + resultCount
+    })
     tabs.add(t)
     t.label.className = 'term-label'
     t.label.innerHTML = `<button class="bare">${icon('terminal', 15)}${tmux ? 'tmux · ' + esc(tmux) : '本机 ' + ++num}</button><button class="bare" aria-label="关闭此终端">${icon('x', 14)}</button>`
     t.label.firstChild.onclick = () => select(t)
+    t.label.firstChild.title = '双击重命名标签'
+    t.label.firstChild.ondblclick = () => {
+      const label = t.label.firstChild.lastChild
+      modal(
+        '重命名终端标签',
+        `<label>标签名称<input name="title" required maxlength="30" value="${esc(label.textContent)}"></label>`,
+        '重命名',
+        (f) => {
+          const title = f.get('title').trim()
+          if (!title) return false
+          label.textContent = title
+          t.term.focus()
+        },
+      )
+    }
     t.label.lastChild.onclick = () => close(t)
     $('#term-tabs').append(t.label)
     t.node.className = 'term-node'
     stage.append(t.node)
     term.open(t.node)
+    bindIME(term, t.node)
+    // Pi requests xterm's modifyOtherKeys level 2 to distinguish Shift+Enter.
+    term.parser.registerCsiHandler({ prefix: '>', final: 'm' }, ([option, level]) => {
+      if (option !== 4) return false
+      t.modifyOtherKeys = level === 2
+      return true
+    })
+    term.parser.registerEscHandler({ final: 'c' }, () => {
+      t.modifyOtherKeys = false
+      return false
+    })
     term.onData((data) => send(t, data))
     term.onResize((size) => {
       if (t.ws?.readyState === 1) t.ws.send(JSON.stringify(size))
       if (active?.ws) refresh()
     })
     term.attachCustomKeyEventHandler((e) => {
+      if (t.modifyOtherKeys && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (e.type === 'keydown') {
+          e.preventDefault()
+          term.input('\x1b[27;2;13~')
+        }
+        return false
+      }
       if (!(e.ctrlKey && e.shiftKey)) return true
       const action = { KeyC: () => copy(t), KeyV: () => paste(t), KeyF: search }[e.code]
       if (!action) return true
@@ -207,6 +285,9 @@ export function render(root, session) {
   }
   function scale(diff) {
     p.font = Math.max(1, p.font + diff)
+    try {
+      localStorage.setItem(prefsKey, JSON.stringify(p))
+    } catch {}
     for (const t of tabs) t.term.options.fontSize = p.font
     active?.fit.fit()
   }
@@ -224,6 +305,16 @@ export function render(root, session) {
   })
   const actions = {
     add: () => add(),
+    draft: (t) => {
+      t.editing = !t.editing
+      draft.hidden = !t.editing
+      if (t.editing) line.focus()
+      else t.term.focus()
+    },
+    bottom: (t) => {
+      t.term.scrollToBottom()
+      t.term.focus()
+    },
     copy,
     paste,
     clear: (t) => {
@@ -231,16 +322,19 @@ export function render(root, session) {
       t.term.focus()
     },
     search,
-    prev: (t) => t.search.findPrevious(query.value),
-    next: (t) => t.search.findNext(query.value),
+    prev: (t) => t.search.findPrevious(query.value, searchStyle),
+    next: (t) => t.search.findNext(query.value, searchStyle),
     smaller: () => scale(-1),
     larger: () => scale(1),
     dismiss: (t) => {
       find.hidden = true
+      t.search.clearDecorations()
       t.term.focus()
     },
     reconnect: (t) => {
-      t.term.reset()
+      t.modifyOtherKeys = false
+      // Queue the reset after any output from the previous connection.
+      t.term.write('\x1bc')
       connect(t)
       t.term.focus()
     },
@@ -264,9 +358,32 @@ export function render(root, session) {
     $('#term-' + id).onclick = () => {
       if (active || ['add', 'tmux', 'full'].includes(id)) fn(active)
     }
+  query.oninput = (e) => {
+    if (!e.isComposing) lookup()
+  }
+  query.oncompositionend = lookup
   query.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'Escape') actions.dismiss(active)
     if (e.key === 'Enter') actions[e.shiftKey ? 'prev' : 'next'](active)
+  }
+  line.oninput = () => {
+    active.draft = line.value
+  }
+  line.onkeydown = (e) => {
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) actions.draft(active)
+  }
+  $('button.bare', draft).onclick = () => actions.draft(active)
+  draft.onsubmit = (e) => {
+    e.preventDefault()
+    if (!active || active.ws.readyState !== 1) return toast('终端尚未连接', 'error')
+    if (!line.value) return
+    if (/[\x00-\x1f\x7f]/.test(line.value)) return toast('命令中包含控制字符', 'error')
+    if (encoder.encode(line.value).length + active.ws.bufferedAmount > 1048564)
+      return toast('输入量过大，请分批插入', 'error')
+    active.term.paste(line.value)
+    line.value = active.draft = ''
+    actions.draft(active)
   }
   $$('.term-keys button').forEach(
     (b) =>

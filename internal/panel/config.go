@@ -20,16 +20,19 @@ import (
 )
 
 type Config struct {
-	Name          string `json:"name"`
-	Bind          string `json:"bind"`
-	Port          int    `json:"port"`
-	Home          string `json:"home"`
-	Hours         int    `json:"hours"`
-	SessionLimit  int    `json:"sessionLimit"`
-	LoginAttempts int    `json:"loginAttempts"`
-	Terminal      bool   `json:"terminal"`
-	TerminalLimit int    `json:"terminalLimit"`
-	IdleMinutes   int    `json:"idleMinutes"`
+	Name               string `json:"name"`
+	Bind               string `json:"bind"`
+	Port               int    `json:"port"`
+	Home               string `json:"home"`
+	Hours              int    `json:"hours"`
+	SessionLimit       int    `json:"sessionLimit"`
+	LoginAttempts      int    `json:"loginAttempts"`
+	LoginWindowMinutes int    `json:"loginWindowMinutes"`
+	LoginBanMinutes    int    `json:"loginBanMinutes"`
+	TrustedProxy       string `json:"trustedProxy"`
+	Terminal           bool   `json:"terminal"`
+	TerminalLimit      int    `json:"terminalLimit"`
+	IdleMinutes        int    `json:"idleMinutes"`
 }
 
 var homes = map[string]bool{
@@ -39,12 +42,16 @@ var homes = map[string]bool{
 	"/terminal/shell": true, "/terminal/settings": true,
 	"/system/host": true, "/system/files": true, "/system/network": true,
 	"/system/ssh": true, "/system/fail2ban": true, "/system/swap": true,
+	"/system/cleanup": true,
 	"/settings/general": true, "/settings/daemon": true, "/settings/monitor": true, "/settings/security": true,
+	"/settings/update": true,
 }
 
 func (c Config) valid() bool {
 	return strings.TrimSpace(c.Name) != "" && net.ParseIP(c.Bind) != nil && c.Port > 0 && c.Port <= 65535 && homes[c.Home] &&
-		c.Hours >= 0 && c.SessionLimit >= 0 && c.LoginAttempts >= 0 && c.TerminalLimit >= 0 && c.IdleMinutes >= 0
+		c.Hours >= 0 && c.SessionLimit >= 0 && c.LoginAttempts >= 0 && c.TerminalLimit >= 0 && c.IdleMinutes >= 0 &&
+		c.LoginWindowMinutes > 0 && c.LoginBanMinutes > 0 &&
+		(c.TrustedProxy == "" || (net.ParseIP(c.TrustedProxy) != nil && !net.ParseIP(c.TrustedProxy).IsUnspecified()))
 }
 
 // Very long durations must not wrap and expire immediately.
@@ -86,7 +93,7 @@ func (a *App) load(dir string, reset bool) error {
 	}
 	var data []byte
 	// Preserve the existing policy when upgrading a database without these fields.
-	a.config = Config{SessionLimit: 32, LoginAttempts: 5}
+	a.config = Config{SessionLimit: 32, LoginAttempts: 5, LoginWindowMinutes: 1, LoginBanMinutes: 1}
 	err := a.db.QueryRow("SELECT config,hash FROM panel WHERE id=1").Scan(&data, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		a.config.Name, a.config.Bind, a.config.Port = "ServMgr", "0.0.0.0", 19800
@@ -145,21 +152,26 @@ func (a *App) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.TrustedProxy = strings.TrimSpace(cfg.TrustedProxy)
 	if !cfg.valid() {
-		httpx.Error(w, 400, "请检查面板名称、监听 IP、端口及会话参数")
+		httpx.Error(w, 400, "请检查面板名称、监听 IP、端口、会话和登录防护参数")
 		return
 	}
 	data, _ := json.Marshal(cfg)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if _, err := a.db.ExecContext(r.Context(), "UPDATE panel SET config=? WHERE id=1", data); err != nil {
+	if err := a.saveConfig(r.Context(), data, cfg.LoginAttempts == 0); err != nil {
 		httpx.Error(w, 500, "无法保存设置")
 		return
 	}
 	previous := a.config
 	a.config = cfg
-	if previous.LoginAttempts != cfg.LoginAttempts {
-		clear(a.failures)
+	if previous.LoginAttempts != cfg.LoginAttempts || previous.LoginWindowMinutes != cfg.LoginWindowMinutes || previous.TrustedProxy != cfg.TrustedProxy {
+		for ip, f := range a.failures {
+			if cfg.LoginAttempts == 0 || f.until.IsZero() {
+				delete(a.failures, ip)
+			}
+		}
 	}
 	if previous.Hours != cfg.Hours {
 		if cookie, err := r.Cookie(cookieName); err == nil {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,6 +34,12 @@ var content embed.FS
 
 //go:embed deploy/serv-mgr.service
 var unitTemplate string
+
+//go:embed VERSION
+var lastVersion string
+
+// The packager sets this before recording the successful build in VERSION.
+var version string
 
 func main() {
 	if err := run(); err != nil {
@@ -137,7 +144,10 @@ func serve(path, bind string, port int, reset bool, service *daemon.Manager) err
 	}
 	app.Address = net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
 	api := http.NewServeMux()
-	service.Register(api)
+	if version == "" {
+		version = strings.TrimSpace(lastVersion)
+	}
+	service.Register(api, version)
 	if err = system.Register(ctx, api, db); err != nil {
 		return err
 	}
@@ -166,6 +176,10 @@ func serve(path, bind string, port int, reset bool, service *daemon.Manager) err
 	case <-ctx.Done():
 	case <-service.Handoff():
 		cancel()
+	case <-service.Updated():
+		// Complete normal shutdown, then exit nonzero for Restart=on-failure.
+		cancel()
+		err = errors.New("面板程序已更新，退出并等待 systemd 或 Docker 重新启动")
 	case err = <-done:
 		cancel()
 	}

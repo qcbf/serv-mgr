@@ -1,4 +1,4 @@
-// Package daemon manages only the system unit for the running ServMgr instance.
+// Package daemon manages the running ServMgr instance and its system unit.
 // It does not poll systemd or keep a second supervisor process running.
 package daemon
 
@@ -26,12 +26,12 @@ const (
 )
 
 type Manager struct {
-	mu              sync.Mutex
-	path, exe, dir  string
-	expected, issue string
-	systemctl       func(context.Context, ...string) (string, error)
-	privileged      bool
-	handoff         chan struct{}
+	mu               sync.Mutex
+	path, exe, dir   string
+	expected, issue  string
+	systemctl        func(context.Context, ...string) (string, error)
+	privileged       bool
+	handoff, updated chan struct{}
 }
 
 type status struct {
@@ -52,7 +52,7 @@ type status struct {
 }
 
 func New(template, dir, bind string, port int) *Manager {
-	m := &Manager{path: unitPath, dir: dir, privileged: os.Geteuid() == 0, handoff: make(chan struct{})}
+	m := &Manager{path: unitPath, dir: dir, privileged: os.Geteuid() == 0, handoff: make(chan struct{}), updated: make(chan struct{})}
 	m.exe, _ = os.Executable()
 	if runtime.GOOS != "linux" {
 		m.issue = "面板守护仅支持使用 systemd 的 Linux 主机。"
@@ -194,7 +194,8 @@ func (m *Manager) matchesText(expected string) bool {
 	return err == nil && normalize(string(data)) == expected
 }
 
-func (m *Manager) Register(mux *http.ServeMux) {
+func (m *Manager) Register(mux *http.ServeMux, version string) {
+	m.registerUpdate(mux, version)
 	mux.HandleFunc("GET /api/daemon", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		s := m.inspect(r.Context())
@@ -216,17 +217,10 @@ func (m *Manager) change(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "请确认面板守护操作")
 		return
 	}
-	if !m.mu.TryLock() {
-		httpx.Error(w, 409, "另一个服务操作尚未完成")
+	if !m.beginChange(w) {
 		return
 	}
 	defer m.mu.Unlock()
-	select {
-	case <-m.handoff:
-		httpx.Error(w, 409, "面板正在切换到 systemd")
-		return
-	default:
-	}
 	s := m.inspect(r.Context())
 	if !s.Available || s.Issue != "" {
 		httpx.Error(w, 409, s.Issue)
@@ -268,7 +262,27 @@ func (m *Manager) change(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, m.inspect(ctx))
 }
 
+// Serialize binary replacement with unit changes, including the interval
+// between a successful HTTP response and the listener shutting down.
+func (m *Manager) beginChange(w http.ResponseWriter) bool {
+	if !m.mu.TryLock() {
+		httpx.Error(w, 409, "另一个面板操作尚未完成")
+		return false
+	}
+	select {
+	case <-m.handoff:
+		httpx.Error(w, 409, "面板正在切换到 systemd")
+	case <-m.updated:
+		httpx.Error(w, 409, "面板正在重启")
+	default:
+		return true
+	}
+	m.mu.Unlock()
+	return false
+}
+
 func (m *Manager) Handoff() <-chan struct{} { return m.handoff }
+func (m *Manager) Updated() <-chan struct{} { return m.updated }
 
 // Start is called only when the manual instance has released its listener
 // and flushed the monitor database. Never start a second writer on that DB.

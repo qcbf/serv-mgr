@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,28 +16,27 @@ import (
 
 type siteRow struct {
 	site
-	Issue   string `json:"issue,omitempty"`
-	Issuer  string `json:"issuer,omitempty"`
-	Expires int64  `json:"expires,omitempty"`
+	Custom    bool   `json:"custom,omitempty"`
+	FormIssue string `json:"formIssue,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	Issue     string `json:"issue,omitempty"`
+	Issuer    string `json:"issuer,omitempty"`
+	Expires   int64  `json:"expires,omitempty"`
 }
 
-func certInfo(domain string) (string, int64, error) {
-	data, err := os.ReadFile("/etc/letsencrypt/live/" + prefix + domain + "/cert.pem")
+func siteCertificate(s site) (*x509.Certificate, error) {
+	path := "/etc/letsencrypt/live/" + prefix + s.Domain + "/cert.pem"
+	if s.Certificate != "" {
+		path = certificatePath(certificateDir, s.Certificate)
+	}
+	cert, err := readCertificate(path)
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return "", 0, errors.New("证书 PEM 数据无效")
+	if err = cert.VerifyHostname(s.Domain); err != nil {
+		return nil, err
 	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return "", 0, err
-	}
-	if err = cert.VerifyHostname(domain); err != nil {
-		return "", 0, err
-	}
-	return cert.Issuer.CommonName, cert.NotAfter.Unix(), nil
+	return cert, nil
 }
 
 func managedSites() ([]siteRow, error) {
@@ -56,15 +54,22 @@ func managedSites() ([]siteRow, error) {
 			continue
 		}
 		row := siteRow{site: site{Domain: domain}}
-		s, _, err := readSite(configPath(domain), domain)
+		f, err := readSiteFile(configPath(domain), domain)
 		if err != nil {
 			row.Issue = err.Error()
 		} else {
-			row.site = s
-			if s.HTTPS {
-				row.Issuer, row.Expires, err = certInfo(domain)
+			row.Revision = siteRevision(f.data)
+			row.Custom = f.custom()
+			row.site, err = f.form()
+			if err != nil {
+				row.FormIssue = err.Error()
+			}
+			if f.HTTPS && row.FormIssue == "" {
+				cert, err := siteCertificate(f.site)
 				if err != nil {
 					row.Issue = "证书读取失败，" + err.Error()
+				} else {
+					row.Issuer, row.Expires = cert.Issuer.CommonName, cert.NotAfter.Unix()
 				}
 			}
 		}
@@ -102,27 +107,48 @@ func nginxState(ctx context.Context) status {
 	return s
 }
 
-func sitesList(w http.ResponseWriter, r *http.Request) {
+func (m *certificateManager) sitesList(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	s := nginxState(ctx)
 	reply := map[string]any{"status": s}
+	if r.PathValue("section") == "certificates" {
+		certs, accounts, err := m.list(ctx)
+		if err != nil {
+			httpx.Error(w, 500, "无法读取证书或 DNS 账号")
+			return
+		}
+		reply["certificates"] = certs
+		reply["dnsAccounts"] = accounts
+		reply["supported"] = linux
+		reply["certbot"] = installed("certbot")
+		reply["timer"] = installed("certbot") && unitActive(ctx, "certbot.timer")
+	}
 	if !s.Installed {
 		httpx.JSON(w, reply)
 		return
 	}
 	switch r.PathValue("section") {
+	case "global":
+		globalEditor(w, r)
+		return
+	case "config":
+		configEditor(w, r)
+		return
 	case "list", "certificates", "logs":
 		rows, err := managedSites()
 		if err != nil {
-			httpx.Error(w, 400, err.Error())
-			return
+			if r.PathValue("section") == "certificates" {
+				reply["siteIssue"] = "无法读取受管网站，" + err.Error()
+				httpx.JSON(w, reply)
+				return
+			}
+			// Keep the main configuration available on installations that
+			// haven't set up the panel's conf.d include yet.
+			s.Issue = "无法读取受管网站，请检查 /etc/nginx/conf.d 及主配置的 include。" + err.Error()
+			reply["status"] = s
 		}
 		reply["items"] = rows
-		if r.PathValue("section") == "certificates" {
-			reply["certbot"] = installed("certbot")
-			reply["timer"] = installed("certbot") && unitActive(ctx, "certbot.timer")
-		}
 		if r.PathValue("section") == "logs" {
 			domain := r.URL.Query().Get("domain")
 			kind := r.URL.Query().Get("kind")
@@ -139,13 +165,18 @@ func sitesList(w http.ResponseWriter, r *http.Request) {
 					httpx.Error(w, 400, "域名无效")
 					return
 				}
-				if _, _, err := readSite(configPath(domain), domain); err != nil {
+				if _, err := readSiteFile(configPath(domain), domain); err != nil {
 					httpx.Error(w, 400, err.Error())
 					return
 				}
 				name = prefix + domain + "." + name
 			}
-			log, err := tailLog(logDir + name)
+			count, err := logLines(r.URL.Query().Get("tail"))
+			if err != nil {
+				httpx.Error(w, 400, err.Error())
+				return
+			}
+			log, err := tailLog(logDir+name, count)
 			if err != nil {
 				httpx.Error(w, 400, err.Error())
 				return
@@ -160,8 +191,66 @@ func sitesList(w http.ResponseWriter, r *http.Request) {
 }
 
 type siteInput struct {
-	Op, Domain, Kind, Target, Email string
-	SPA                             bool
+	Op, Domain, Kind, Target, Email       string
+	SPA                                   bool
+	Index, Revision, Content              string
+	Proxies                               []proxyRule
+	MaxBodyMB                             *int
+	Gzip, NoAccessLog, KeepURI            bool
+	RedirectCode                          int
+	IPv6, GzipOff, HideVersion, AutoIndex bool
+	BodyTimeout, CacheMinutes             int
+	Keepalive                             *int
+	Scope                                 string
+	Directives                            map[string]string
+}
+
+// Form and preview only replace user-editable fields. TLS always comes from
+// the existing file and can only be changed by the certificate actions.
+func (a siteInput) formSite(previous site) site {
+	s := site{
+		Domain: a.Domain, Kind: a.Kind, HTTPS: previous.HTTPS, Certificate: previous.Certificate,
+		MaxBodyMB: a.MaxBodyMB, Gzip: a.Gzip, NoAccessLog: a.NoAccessLog,
+		Proxies: a.Proxies,
+		IPv6:    a.IPv6, GzipOff: a.GzipOff, HideVersion: a.HideVersion, BodyTimeout: a.BodyTimeout, Keepalive: a.Keepalive,
+	}
+	switch a.Kind {
+	case "static":
+		s.Target = a.normalizedTarget()
+		s.Index = strings.Join(strings.Fields(a.Index), " ")
+		s.SPA = a.SPA
+		s.CacheMinutes, s.AutoIndex = a.CacheMinutes, a.AutoIndex
+	case "proxy":
+		if len(s.Proxies) == 0 && a.Target != "" {
+			s.Proxies = []proxyRule{{Path: "/", Target: a.Target}}
+		}
+	case "redirect":
+		s.Target = strings.TrimSpace(a.Target)
+		s.RedirectCode, s.KeepURI = a.RedirectCode, a.KeepURI
+	}
+	for i := range s.Proxies {
+		s.Proxies[i].normalize()
+	}
+	return s
+}
+
+func (a siteInput) loadSite() (site, []byte, error) {
+	s, data, err := readSite(configPath(a.Domain), a.Domain)
+	if a.Op == "create" || (a.Op == "preview" && a.Revision == "") {
+		if err == nil {
+			return site{}, nil, errors.New("网站已存在")
+		}
+		if os.IsNotExist(err) {
+			return site{Domain: a.Domain}, nil, nil
+		}
+	}
+	if err != nil {
+		return site{}, nil, err
+	}
+	if (a.Revision != "" || a.Op == "edit") && a.Revision != siteRevision(data) {
+		return site{}, nil, errSiteChanged
+	}
+	return s, data, nil
 }
 
 // certonly stores the webroot and deploy hook in Certbot's own renewal file.
@@ -188,7 +277,8 @@ func issue(ctx context.Context, s site, before []byte, email string) error {
 	if err := command(ctx, 4*time.Minute, "certbot", append(args, contact...)...); err != nil {
 		return err
 	}
-	if _, _, err := certInfo(s.Domain); err != nil {
+	s.Certificate = ""
+	if _, err := siteCertificate(s); err != nil {
 		return err
 	}
 	s.HTTPS = true
@@ -212,35 +302,27 @@ func (a siteInput) apply(ctx context.Context) error {
 	case "reload":
 		return checkAndReload(ctx, "")
 	}
-	a.Domain = strings.ToLower(strings.TrimSpace(a.Domain))
 	if !validDomain(a.Domain) {
 		return errors.New("请输入完整域名")
 	}
-	s, old, err := readSite(configPath(a.Domain), a.Domain)
-	if a.Op == "create" {
-		if err == nil {
-			return errors.New("网站已存在")
-		}
-		if !os.IsNotExist(err) {
-			return err
-		}
-		s = site{Domain: a.Domain}
-	} else if err != nil {
+	if a.Op == "save-config" || a.Op == "delete" {
+		return a.updateFile(ctx)
+	}
+	s, old, err := a.loadSite()
+	if err != nil {
 		return err
 	}
 	switch a.Op {
 	case "create", "edit":
-		s.Kind = a.Kind
-		s.SPA = a.Kind == "static" && a.SPA
-		s.Target = a.normalizedTarget()
-		return changeSite(ctx, s, old, false)
-	case "delete":
-		return changeSite(ctx, s, old, true)
+		return changeSite(ctx, a.formSite(s), old, false)
 	case "issue":
 		return issue(ctx, s, old, a.Email)
 	case "renew":
 		if !s.HTTPS {
 			return errors.New("请先申请证书")
+		}
+		if s.Certificate != "" {
+			return errors.New("请在证书列表中续签这张证书")
 		}
 		if err := command(ctx, 4*time.Minute, "certbot", "renew", "--non-interactive", "--no-random-sleep-on-renew", "--cert-name", prefix+s.Domain); err != nil {
 			return fmt.Errorf("检查续期失败，%w", err)
@@ -248,6 +330,7 @@ func (a siteInput) apply(ctx context.Context) error {
 		return checkAndReload(ctx, s.Domain)
 	case "disable-https":
 		s.HTTPS = false
+		s.Certificate = ""
 		return changeSite(ctx, s, old, false)
 	default:
 		return errors.New("不支持的网站操作")
@@ -260,11 +343,8 @@ func (a siteInput) normalizedTarget() string {
 	if a.Kind == "static" && strings.TrimSpace(a.Target) == "" {
 		return "/var/www/" + a.Domain
 	}
-	if a.Kind == "proxy" && target != "" && !strings.Contains(target, "://") {
-		if strings.Trim(target, "0123456789") == "" {
-			target = "127.0.0.1:" + target
-		}
-		return "http://" + target
+	if a.Kind == "proxy" {
+		return proxyTarget(target)
 	}
 	return target
 }
@@ -272,6 +352,29 @@ func (a siteInput) normalizedTarget() string {
 func sitesAction(w http.ResponseWriter, r *http.Request) {
 	var a siteInput
 	if !httpx.Decode(w, r, &a) {
+		return
+	}
+	a.Domain = strings.ToLower(strings.TrimSpace(a.Domain))
+	if a.Op == "save-global" || a.Op == "preview-global" {
+		a.globalAction(w, r)
+		return
+	}
+	if a.Op == "preview" {
+		if !validDomain(a.Domain) {
+			httpx.Error(w, 400, "请输入完整域名")
+			return
+		}
+		s, old, err := a.loadSite()
+		if err != nil {
+			httpx.Error(w, 400, err.Error())
+			return
+		}
+		data, err := renderChange(a.formSite(s), old)
+		if err != nil {
+			httpx.Error(w, 400, err.Error())
+			return
+		}
+		httpx.JSON(w, map[string]string{"content": configBody(data)})
 		return
 	}
 	finish(w, a.apply(r.Context()))

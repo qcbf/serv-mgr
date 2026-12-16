@@ -12,6 +12,7 @@ import {
   copyText,
 } from './system-ui.js'
 import { ssh, bindSSH, keyDialog, keyDownload, sshOperation } from './system-ssh.js'
+import { editorTools } from './text-editor.js'
 
 const sections = {
   host: ['主机与账户', 'server', '主机信息、时区、校时和 Linux 账户密码'],
@@ -20,6 +21,7 @@ const sections = {
   ssh: ['SSH 登录', 'terminal', '登录方式、授权密钥和连接保活'],
   fail2ban: ['登录防护 · Fail2ban', 'shield', '登录保护、封禁统计和 IP 解封'],
   swap: ['交换空间 · Swap', 'hard-drive', '交换设备和开机挂载'],
+  cleanup: ['清理', 'eraser', '深度扫描和定时清理'],
 }
 const page = (p, q = '', n = 1) =>
   '/system/files?' + new URLSearchParams({ path: p, ...(q && { q }), ...(n > 1 && { page: n }) })
@@ -232,6 +234,24 @@ function setup(d, tab) {
   )
 }
 
+function jailSettings(d) {
+  if (!d.policy) return note(html(d.policyError || '无法读取规则参数'))
+  const setting = (title, name, min, max) =>
+    field(
+      title,
+      `<input type="number" required min="${min}" max="${max}" step="1" name="${name}" value="${html(d.policy[name])}">`,
+    )
+  return `<form class="sys-form" data-cmd="policy">
+    <div class="formgrid">
+      ${setting('失败次数 · maxretry', 'maxRetry', 1, 1000000)}
+      ${setting('统计窗口（秒）· findtime', 'findTime', 1, 2147483647)}
+      ${setting('封禁时长（秒）· bantime', 'banTime', -1, 2147483647)}
+    </div>
+    ${note('显示当前生效值。封禁时长填 -1 表示永久。保存后校验并重载本规则，保留原有 jail.local。')}
+    <div class="sys-tools">${submit('保存防护规则', true)}${d.override ? action('reset-policy', '恢复继承设置') : ''}</div>
+  </form>`
+}
+
 function fail2ban(d) {
   const controls = d.active
     ? action('reload', '重载规则') + action('stop', '停止服务', 'danger')
@@ -263,6 +283,11 @@ function fail2ban(d) {
       ['当前封禁', html(state.banned ?? '—')],
       ['累计封禁', html(state.totalBanned ?? '—')],
     ])}
+    ${jailSettings(d)}`,
+    ) +
+    card(
+      head('lock-keyhole', html(d.jail) + ' · 封禁管理'),
+      `
     <form class="sys-tools sys-ip" data-cmd="ip">
       <input name="value" required aria-label="IP 地址" placeholder="输入 IPv4 或 IPv6 地址">
       <select aria-label="IP 操作" name="op"><option value="unban">解除封禁</option><option value="ban">手动封禁</option></select>${submit('执行')}
@@ -339,7 +364,7 @@ function editor(dialog, d, mode, file, text) {
     ${creating ? field('名称', '<input type="text" required maxlength="255" name="name" autocomplete="off" autofocus>') : ''}
     ${folder ? '' : `<textarea name="value" wrap="off" spellcheck="false" aria-label="文件内容" ${text?.protected ? 'readonly' : ''}></textarea>`}
     <div class="sys-error" role="alert" hidden></div>
-    <div class="sys-tools">${text?.protected ? '<label class="sys-unlock"><input type="checkbox" name="editSystem"> 编辑系统文件</label>' : ''}${action('cancel', '取消')}${submit(folder ? '创建目录' : '保存文件', true)}</div>
+    <div class="sys-tools">${folder ? '' : '<small class="muted">Ctrl / ⌘ + S 保存</small>'}${text?.protected ? '<label class="sys-unlock"><input type="checkbox" name="editSystem"> 编辑系统文件</label>' : ''}${action('cancel', '取消')}${submit(folder ? '创建目录' : '保存文件', true)}</div>
   </form>`
   const form = dialog.querySelector('form')
   form.dataset.file = creating ? '' : file.name
@@ -356,6 +381,27 @@ function editor(dialog, d, mode, file, text) {
   if (text) {
     form.elements.value.value = text.content
     if (text.content.includes('\r\n')) form.dataset.crlf = '1'
+  }
+  if (!folder) {
+    const area = form.elements.value
+    const original = area.value
+    editorTools(form, area)
+    dialog.oncancel = async (e) => {
+      e.preventDefault()
+      if (!area.readOnly && form.querySelector('[type=submit]').disabled) return
+      if (
+        area.value === original ||
+        (await confirmAction('放弃修改', '文件有未保存的内容，确定关闭吗？', '放弃修改'))
+      )
+        dialog.close()
+    }
+    dialog.addEventListener(
+      'close',
+      () => {
+        dialog.oncancel = null
+      },
+      { once: true },
+    )
   }
   dialog.showModal()
 }
@@ -430,6 +476,25 @@ function operation(tab, d, el, picked) {
     case 'key-remove':
     case 'configure':
       return sshOperation(d, cmd, f, el)
+    case 'policy': {
+      const policy = {
+        maxRetry: Number(f.maxRetry),
+        findTime: Number(f.findTime),
+        banTime: Number(f.banTime),
+      }
+      if (policy.banTime === 0) throw Error('封禁时长应为正整数，永久封禁填 -1')
+      const ban = policy.banTime === -1 ? '永久封禁' : '封禁 ' + policy.banTime + ' 秒'
+      return result(
+        '保存防护规则',
+        `${d.jail} 在 ${policy.findTime} 秒内失败 ${policy.maxRetry} 次后${ban}。仅影响该规则，请避免误封自己。`,
+        { name: d.jail, version: d.version, policy },
+      )
+    }
+    case 'reset-policy':
+      return result('恢复继承设置', `移除 ${d.jail} 的面板覆盖文件，并重新加载系统中的防护参数。`, {
+        name: d.jail,
+        version: d.version,
+      })
     case 'ip': {
       const action = f.op === 'ban' ? '封禁' : '解封'
       return result(action + ' IP', `在 ${d.jail} 规则中${action} ${f.value}。`, {
@@ -585,6 +650,7 @@ function bind(page, tab, d, api, refresh) {
           return
         }
         case 'cancel':
+          if (dialog.oncancel) return dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
           return dialog.close()
         case 'pick':
           return upload.click()
@@ -663,6 +729,7 @@ export async function renderSystem(root, tab, api) {
       root.innerHTML = `<div class="sys-page">${card(head(ico, title), `<div class="sys-align"><b>需要 Linux 主机</b>${note(desc + '功能仅在 Linux 主机上可用。当前平台为 ' + html(d.platform) + '。')}</div>`)}</div>`
       return
     }
+    if (tab === 'cleanup') return (await import('./system-cleanup.js')).renderCleanup(root, d, api)
     const content =
       d.installed === false
         ? setup(d, tab)
