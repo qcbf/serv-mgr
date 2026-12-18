@@ -193,8 +193,13 @@ func TestLargeCleanupAndCancellation(t *testing.T) {
 	m.start(7, []string{"system"})
 	m.mu.Unlock()
 	j = waitCleanup(t, m, "done")
-	if j.Removed != files || j.Errors != 0 {
+	// The host process scan can report permission warnings outside the fixture tree.
+	if j.Removed != files || j.Skipped != 0 {
 		t.Fatalf("bad cleanup %+v", j)
+	}
+	entries, err := os.ReadDir(filepath.Join(m.prefix, "var/log/service"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected an empty fixture directory, got %d entries, read error: %v", len(entries), err)
 	}
 }
 
