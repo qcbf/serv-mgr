@@ -1,4 +1,5 @@
 import { icon, toast, confirmAction } from './ui.js'
+import { uploadSystemFile } from './file-upload.js'
 import {
   html,
   action,
@@ -210,7 +211,7 @@ function files(d, query) {
     <div class="sys-tools">${dirLink('/etc', '系统配置')}${dirLink('/var/log', '日志')}${dirLink('/home', '用户')}${dirLink('/tmp', '临时文件')}${action('copy-path', '复制路径', 'sys-link')}</div></div>
     ${table(['名称', '大小', '权限', 'UID:GID', '修改时间', '操作'], rows, q ? '没有匹配的文件' : '此目录为空')}
     <div class="sys-footer">
-      ${note('可在线编辑 128 KiB 内的 UTF-8 文本。上传不会覆盖同名文件。')}
+      ${note('可在线编辑 128 KiB 内的 UTF-8 文本。')}
       <div class="sys-tools">${d.page > 1 ? `<a class="btn" href="${html(page(dir, q, d.page - 1))}">上一页</a>` : ''}
         <span>第 ${d.page} 页</span>
         ${d.more ? `<a class="btn" href="${html(page(dir, q, d.page + 1))}">下一页</a>` : ''}</div>
@@ -550,8 +551,9 @@ function operation(tab, d, el, picked) {
       if (picked) {
         return {
           title: '上传文件',
-          detail: `上传至 ${path}，大小 ${readable(picked.size)}。不会覆盖同名文件。`,
-          url: '/api/system/upload?confirm=1&mode=' + mode + '&path=' + encodeURIComponent(path),
+          detail: `上传至 ${path}，大小 ${readable(picked.size)}。`,
+          path,
+          mode,
           body: picked,
         }
       }
@@ -674,7 +676,10 @@ function bind(page, tab, d, api, refresh) {
         return
       btn.disabled = true
       btn.textContent = '处理中…'
-      const result = await api(op.url || '/api/system/' + tab, op.body)
+      const result = picked
+        ? await uploadSystemFile(api, op.path, picked, op.mode)
+        : await api('/api/system/' + tab, op.body)
+      if (picked && !result) return
       if (cmd === 'key-generate') return keyDownload(dialog, d, result, refresh)
       if (cmd === 'password') el.reset()
       if (dialog?.open) dialog.close()

@@ -252,35 +252,81 @@ func fileMode(s string) (os.FileMode, error) {
 	return os.FileMode(n), nil
 }
 
+var errUploadConflict = errors.New("上传目标已存在或有变化，请重新上传并确认覆盖")
+
+func openUploadTarget(p string) (*os.Root, string, os.FileInfo, error) {
+	if protected(p) {
+		return nil, "", nil, errors.New("此路径受到保护，请选择其他上传目标")
+	}
+	d, name, err := fileParent(p)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	target, err := d.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return d, name, nil, nil
+	}
+	if err == nil && !target.Mode().IsRegular() {
+		err = errors.New("上传覆盖仅支持普通文件")
+	}
+	if err != nil {
+		d.Close()
+		return nil, "", nil, err
+	}
+	return d, name, target, nil
+}
+
+func checkUpload(r *http.Request) (data, error) {
+	d, _, target, err := openUploadTarget(r.URL.Query().Get("path"))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	result := data{}
+	if target != nil {
+		result["overwrite"] = revision(target)
+	}
+	return result, nil
+}
+
 func upload(w http.ResponseWriter, r *http.Request) error {
-	p := r.URL.Query().Get("path")
-	if r.URL.Query().Get("confirm") != "1" || protected(p) {
+	q := r.URL.Query()
+	if q.Get("confirm") != "1" {
 		return errors.New("请确认上传目标路径")
 	}
-	mode, err := fileMode(r.URL.Query().Get("mode"))
+	mode, err := fileMode(q.Get("mode"))
 	if err != nil {
 		return err
 	}
-	d, name, err := fileParent(p)
+	p := q.Get("path")
+	d, name, target, err := openUploadTarget(p)
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	if _, err := d.Lstat(name); !os.IsNotExist(err) {
-		if err != nil {
-			return err
-		}
-		return errors.New("已有同名文件，请先重命名")
+	overwrite := q.Get("overwrite")
+	if (target == nil && overwrite != "") || (target != nil && overwrite != revision(target)) {
+		return errUploadConflict
 	}
 	if space, err := availableBytes(path.Dir(p)); err == nil && r.ContentLength > space {
 		return errors.New("磁盘剩余空间不足")
 	}
-	return commitFile(d, name, &uploadReader{Reader: r.Body, conn: http.NewResponseController(w)}, "", mode)
+	src := &uploadReader{Reader: r.Body, conn: http.NewResponseController(w)}
+	err = commitFile(d, name, src, fileWriteOptions{mode: mode, uploadTarget: target})
+	if errors.Is(err, os.ErrExist) || (target != nil && errors.Is(err, os.ErrNotExist)) {
+		return errUploadConflict
+	}
+	return err
 }
 
-// An empty version means create-only. Publish only after a complete write.
-// Link is atomic and fails if an existing name would be replaced.
-func commitFile(d *os.Root, name string, src io.Reader, version string, mode os.FileMode) error {
+type fileWriteOptions struct {
+	mode         os.FileMode // permissions for a newly created file
+	version      string      // expected content digest when saving an edit
+	uploadTarget os.FileInfo // existing file found before receiving an upload
+}
+
+// Publish only after a complete write. Link fails if a new file's name is taken.
+func commitFile(d *os.Root, name string, src io.Reader, options fileWriteOptions) error {
 	tmp := ".serv-mgr-" + rand.Text()
 	f, err := d.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -291,23 +337,30 @@ func commitFile(d *os.Root, name string, src io.Reader, version string, mode os.
 	if _, err := io.Copy(f, src); err != nil {
 		return err
 	}
-	if version != "" {
+	var target os.FileInfo
+	if options.version != "" || options.uploadTarget != nil {
 		old, info, err := openRegular(d, name)
 		if err != nil {
 			return err
 		}
 		defer old.Close()
-		initial, err := readText(old)
-		if err != nil {
-			return err
+		if expected := options.uploadTarget; expected != nil && (!os.SameFile(info, expected) || revision(info) != revision(expected)) {
+			return errUploadConflict
 		}
-		if digest(initial) != version {
-			return errors.New("内容已在别处更改，请刷新后再编辑")
+		if options.version != "" {
+			initial, err := readText(old)
+			if err != nil {
+				return err
+			}
+			if digest(initial) != options.version {
+				return errors.New("内容已在别处更改，请刷新后再编辑")
+			}
 		}
 		if err := keepPermissions(f, info, old); err != nil {
 			return err
 		}
-	} else if err := f.Chmod(mode); err != nil {
+		target = info
+	} else if err := f.Chmod(options.mode); err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -316,8 +369,18 @@ func commitFile(d *os.Root, name string, src io.Reader, version string, mode os.
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if version == "" {
+	if target == nil {
 		return d.Link(tmp, name)
+	}
+	current, err := d.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(current, target) || revision(current) != revision(target) {
+		if options.uploadTarget != nil {
+			return errUploadConflict
+		}
+		return errors.New("目标文件已改变，请刷新后重试")
 	}
 	return d.Rename(tmp, name)
 }
@@ -331,7 +394,7 @@ func storeText(p, content, version string, mode os.FileMode) error {
 		return err
 	}
 	defer d.Close()
-	return commitFile(d, name, strings.NewReader(content), version, mode)
+	return commitFile(d, name, strings.NewReader(content), fileWriteOptions{mode: mode, version: version})
 }
 
 // ReadConfigText and UpdateConfigText share the file editor's no-symlink,

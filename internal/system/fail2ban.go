@@ -105,7 +105,7 @@ func (j jailConfig) replace(before, after string) error {
 	if before != "" {
 		version = digest(before)
 	}
-	return commitFile(dir, base, strings.NewReader(after), version, 0644)
+	return commitFile(dir, base, strings.NewReader(after), fileWriteOptions{mode: 0644, version: version})
 }
 
 func (j jailConfig) apply(after string, reload func(verify bool) error) error {

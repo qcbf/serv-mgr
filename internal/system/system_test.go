@@ -67,7 +67,7 @@ func TestAtomicEditor(t *testing.T) {
 	}
 	defer d.Close()
 	save := func(content, version string) error {
-		return commitFile(d, "file", strings.NewReader(content), version, 0600)
+		return commitFile(d, "file", strings.NewReader(content), fileWriteOptions{mode: 0600, version: version})
 	}
 	if err := save("v1", ""); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestAtomicEditor(t *testing.T) {
 	if err := save("v2", digest("v1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitFile(d, "file", io.MultiReader(strings.NewReader("partial"), brokenReader{}), digest("v2"), 0600); err == nil {
+	if err := commitFile(d, "file", io.MultiReader(strings.NewReader("partial"), brokenReader{}), fileWriteOptions{version: digest("v2")}); err == nil {
 		t.Fatal("accepted partial write")
 	}
 	b, err := d.ReadFile("file")
@@ -93,7 +93,7 @@ func TestAtomicEditor(t *testing.T) {
 		t.Fatalf("temporary files left: %v %v", entries, err)
 	}
 	if err := d.Symlink("file", "symlink"); err == nil {
-		if err := commitFile(d, "symlink", strings.NewReader("new"), digest("v2"), 0600); err == nil {
+		if err := commitFile(d, "symlink", strings.NewReader("new"), fileWriteOptions{version: digest("v2")}); err == nil {
 			t.Fatal("followed symlink on save")
 		}
 	}

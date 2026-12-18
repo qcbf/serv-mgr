@@ -1,4 +1,5 @@
 import { $, $$, bytes, esc, icon, modal, toast } from './ui.js'
+import { uploadSystemFile } from './file-upload.js'
 
 const filePath = (directory, name) => (directory === '/' ? '' : directory) + '/' + name
 const directoryLabel = (directory) =>
@@ -9,7 +10,6 @@ export function uploadFile(api, directory) {
     '上传文件',
     `${directoryLabel(directory)}
     <label>本地文件<input type="file" name="file" required></label>
-    <p class="muted">服务器上的同名文件会保留。</p>
     <p class="term-transfer-status" role="status" hidden></p>`,
     '上传',
     async (form) => {
@@ -17,13 +17,15 @@ export function uploadFile(api, directory) {
       const file = form.get('file')
       if (!file?.name || file.name.includes('/') || file.name === '.' || file.name === '..') return false
       const path = filePath(directory, file.name)
-      const params = new URLSearchParams({ confirm: '1', path })
       for (const control of controls) control.disabled = true
       status.hidden = false
       status.classList.remove('error')
       status.textContent = `正在上传 ${file.name}（${bytes(file.size)}）…`
       try {
-        await api('/api/system/upload?' + params, file)
+        if (!(await uploadSystemFile(api, path, file))) {
+          status.hidden = true
+          return false
+        }
         toast(`已上传 ${path}`)
       } catch (err) {
         status.classList.add('error')

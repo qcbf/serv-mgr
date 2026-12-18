@@ -303,8 +303,13 @@ async function checkTerminalFiles(page) {
   const directory = '/tmp/serv-mgr transfer-' + Date.now().toString(36)
   const filename = '状态 & 数据.bin'
   const payload = Buffer.from([0, 13, 10, 255, 42])
+  const replacement = Buffer.from([255, 42, 0])
+  const downloadURL = '/api/system/download?' + new URLSearchParams({ path: directory + '/' + filename })
   const shell = page.locator('.term-node:not([hidden])')
   const dialog = page.locator('dialog[open]')
+  const overwrite = dialog.filter({
+    has: page.getByRole('heading', { name: '覆盖同名文件', exact: true }),
+  })
   async function command(value, marker) {
     await shell.locator('.xterm-helper-textarea').focus()
     await page.keyboard.type(value)
@@ -331,12 +336,14 @@ async function checkTerminalFiles(page) {
   await selectFile(payload)
   await dialog.waitFor({ state: 'hidden' })
   await fromMenu('上传文件')
-  await selectFile(Buffer.from('duplicate'))
-  await dialog
-    .getByRole('status')
-    .getByText(/已有同名文件/)
-    .waitFor()
-  await page.keyboard.press('Escape')
+  await selectFile(replacement)
+  await overwrite.getByRole('button', { name: '取消', exact: true }).click()
+  await overwrite.waitFor({ state: 'hidden' })
+  assert.deepEqual(await (await page.request.get(downloadURL)).body(), payload)
+  await dialog.getByRole('button', { name: '上传', exact: true }).click()
+  await overwrite.getByRole('button', { name: '确认覆盖', exact: true }).click()
+  await overwrite.waitFor({ state: 'hidden' })
+  await dialog.waitFor({ state: 'hidden' })
   await fromMenu('下载文件')
   await dialog.getByText(directory, { exact: true }).waitFor()
   const file = dialog.getByRole('link', { name: filename })
@@ -344,7 +351,7 @@ async function checkTerminalFiles(page) {
   assert.equal(await dialog.getByRole('link').count(), 1)
   const [download] = await Promise.all([page.waitForEvent('download'), file.click()])
   assert.equal(download.suggestedFilename(), filename)
-  assert.deepEqual(readFileSync(await download.path()), payload)
+  assert.deepEqual(readFileSync(await download.path()), replacement)
   await page.keyboard.press('Escape')
   await page.click('#term-download')
   await dialog.getByText(directory, { exact: true }).waitFor()
@@ -354,7 +361,29 @@ async function checkTerminalFiles(page) {
   await page.keyboard.press('Escape')
   await shell.locator('.xterm-helper-textarea').focus()
   await page.keyboard.press('Control+c')
-  console.log('Terminal file transfer from toolbar and context menu passed')
+
+  const manager = await page.context().newPage()
+  try {
+    await manager.goto('/system/files?' + new URLSearchParams({ path: directory, mode: '644' }))
+    await manager
+      .locator('#sys-upload')
+      .setInputFiles({ name: filename, mimeType: 'application/octet-stream', buffer: payload })
+    await manager.getByRole('button', { name: '上传文件', exact: true }).click()
+    const confirm = manager.getByRole('button', { name: '确认覆盖', exact: true })
+    await confirm.waitFor()
+    assert.deepEqual(await (await manager.request.get(downloadURL)).body(), replacement)
+    const [upload] = await Promise.all([
+      manager.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/system/upload' && res.request().method() === 'POST',
+      ),
+      confirm.click(),
+    ])
+    assert.equal(upload.status(), 200)
+    assert.deepEqual(await (await manager.request.get(downloadURL)).body(), payload)
+  } finally {
+    await manager.close()
+  }
+  console.log('Terminal and file manager confirmed or canceled same-name uploads')
 }
 
 async function checkTmux(page) {

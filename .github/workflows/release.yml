@@ -1,0 +1,80 @@
+name: Publish release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: github-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build Linux amd64 release
+        id: build
+        run: |
+          version=$(tr -d '\r' < VERSION)
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error file=VERSION::Expected a version like 1.2.3"
+            exit 1
+          fi
+          npm ci
+          SERV_MGR_VERSION="$version" npm run build:linux
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Verify release files
+        working-directory: dist
+        run: |
+          ./serv-mgr -h
+          sha256sum -c serv-mgr-linux-amd64.zip.sha256
+          sha256sum serv-mgr > serv-mgr.sha256
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          main_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Run this workflow from the current main branch tip"
+            exit 1
+          fi
+          existing_tag=$(git ls-remote --refs origin "refs/tags/$RELEASE_TAG")
+          if [[ -n "$existing_tag" ]]; then
+            echo "::error::Tag $RELEASE_TAG already exists. Set a new version in VERSION."
+            exit 1
+          fi
+
+          gh release create "$RELEASE_TAG" \
+            --target "$GITHUB_SHA" \
+            --title "ServMgr $RELEASE_TAG" \
+            --latest \
+            --generate-notes \
+            --notes 'Linux amd64 用户下载 `serv-mgr` 后，运行 `chmod +x serv-mgr` 和 `./serv-mgr`。已有面板可上传 `serv-mgr-linux-amd64.zip` 更新。' \
+            dist/serv-mgr \
+            dist/serv-mgr.sha256 \
+            dist/serv-mgr-linux-amd64.zip \
+            dist/serv-mgr-linux-amd64.zip.sha256

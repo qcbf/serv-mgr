@@ -48,28 +48,75 @@ func TestLinuxFilesHTTP(t *testing.T) {
 	path := filepath.Join(dir, "hello.txt")
 	changeFile(change{Action: "mkdir", Path: dir}, 400)
 	changeFile(change{Action: "mkdir", Path: dir, Confirm: true}, 200)
-	upload := "upload?confirm=1&path=" + url.QueryEscape(path)
-	do("POST", upload, "sample", 200)
-	do("POST", upload, "replace", 400)
+	check := "upload?path=" + url.QueryEscape(path)
+	upload := check + "&confirm=1"
+	overwriteVersion := func() string {
+		t.Helper()
+		body := do("GET", check, "", 200)
+		var result struct{ Overwrite string }
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatalf("invalid upload check %q: %v", body, err)
+		}
+		return result.Overwrite
+	}
+	if version := overwriteVersion(); version != "" {
+		t.Fatalf("new file requires overwrite confirmation: %q", version)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("check created a file: %v", err)
+	}
+	do("POST", upload+"&mode=644", "sample", 200)
+	version := overwriteVersion()
+	if version == "" {
+		t.Fatal("existing file did not require overwrite confirmation")
+	}
+	do("POST", upload, "replace", 409)
+	download := "download?path=" + url.QueryEscape(path)
+	if body := do("GET", download, "", 200); body != "sample" {
+		t.Fatalf("unconfirmed upload changed contents to %q", body)
+	}
+	confirmed := upload + "&overwrite=" + url.QueryEscape(version)
+	do("POST", confirmed, "replace", 200)
+	do("POST", confirmed, "stale overwrite", 409)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0644 {
+		t.Fatal("overwrite did not preserve permissions", err)
+	}
+	partial := io.MultiReader(strings.NewReader("partial"), brokenReader{})
+	w := httptest.NewRecorder()
+	confirmed = upload + "&overwrite=" + url.QueryEscape(overwriteVersion())
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/system/"+confirmed, partial))
+	if w.Code != 400 {
+		t.Fatalf("interrupted upload returned %d: %s", w.Code, w.Body)
+	}
 	content := do("GET", "text?path="+url.QueryEscape(path), "", 200)
 	var doc struct{ Version, Content string }
-	if json.Unmarshal([]byte(content), &doc) != nil || doc.Content != "sample" || doc.Version == "" {
+	if json.Unmarshal([]byte(content), &doc) != nil || doc.Content != "replace" || doc.Version == "" {
 		t.Fatalf("invalid response %q", content)
 	}
 	edit := change{Action: "save", Path: path, Value: "changed", Version: doc.Version, Confirm: true}
 	changeFile(edit, 200)
 	changeFile(edit, 400)
-	if body := do("GET", "download?path="+url.QueryEscape(path), "", 200); body != "changed" {
+	if body := do("GET", download, "", 200); body != "changed" {
 		t.Fatalf("download %q", body)
 	}
 	if err := os.Symlink(dir, filepath.Join(base, "alias")); err != nil {
 		t.Fatal(err)
 	}
 	do("GET", "files?path="+url.QueryEscape(filepath.Join(base, "alias")), "", 400)
-	if err := os.Symlink(path, filepath.Join(dir, "shortcut")); err != nil {
+	shortcut := filepath.Join(dir, "shortcut")
+	if err := os.Symlink(path, shortcut); err != nil {
 		t.Fatal(err)
 	}
-	do("GET", "text?path="+url.QueryEscape(filepath.Join(dir, "shortcut")), "", 400)
+	do("GET", "text?path="+url.QueryEscape(shortcut), "", 400)
+	for _, target := range []string{dir, shortcut} {
+		endpoint := "upload?path=" + url.QueryEscape(target)
+		do("GET", endpoint, "", 400)
+		do("POST", endpoint+"&confirm=1", "replace", 400)
+	}
+	if link, err := os.Readlink(shortcut); err != nil || link != path {
+		t.Fatalf("upload changed symlink: %q, %v", link, err)
+	}
 	do("GET", "download?path="+url.QueryEscape("/proc/self/status"), "", 400)
 	listing := do("GET", "files?q=hello&path="+url.QueryEscape(dir), "", 200)
 	var result struct {
@@ -85,7 +132,7 @@ func TestLinuxFilesHTTP(t *testing.T) {
 	changeFile(change{Action: "remove", Path: dir, Version: revision(i), Confirm: true}, 400)
 	changeFile(change{Action: "remove", Path: path, Version: result.Entries[0].Version, Confirm: true}, 200)
 	do("POST", upload+"&mode=644", "web", 200)
-	info, err := os.Stat(path)
+	info, err = os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0644 {
 		t.Fatal("wrong web file permissions", err)
 	}
@@ -119,5 +166,9 @@ func TestLinuxFilesHTTP(t *testing.T) {
 	info, err = os.Stat(path)
 	if err != nil || response.Code != 200 || info.Size() != largeSize || info.Mode().Perm() != 0600 {
 		t.Fatalf("streamed upload failed: %v, %d %s", err, response.Code, response.Body)
+	}
+	do("POST", upload+"&overwrite="+url.QueryEscape(overwriteVersion()), "after large upload", 200)
+	if body := do("GET", download, "", 200); body != "after large upload" {
+		t.Fatalf("overwritten download %q", body)
 	}
 }

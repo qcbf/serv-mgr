@@ -61,6 +61,7 @@ func Register(lifetime context.Context, mux *http.ServeMux, db *sql.DB) error {
 		"network":  {networkInfo, changeNetwork},
 		"files":    {directory, changeFile},
 		"text":     {textFile, nil},
+		"upload":   {checkUpload, nil},
 		"ssh":      {sshInfo, changeSSH},
 		"fail2ban": {failInfo, changeFail},
 		"swap":     {swapInfo, changeSwap},
@@ -147,7 +148,11 @@ func Register(lifetime context.Context, mux *http.ServeMux, db *sql.DB) error {
 			}
 		}
 		if err != nil {
-			httpx.Error(w, 400, err.Error())
+			status := http.StatusBadRequest
+			if errors.Is(err, errUploadConflict) {
+				status = http.StatusConflict
+			}
+			httpx.Error(w, status, err.Error())
 			return
 		}
 		httpx.JSON(w, result)
