@@ -536,8 +536,10 @@ function operation(tab, d, el, picked) {
     case 'remove':
       if (tab === 'swap') return result('删除交换文件', `永久删除 ${d.path} 并移除开机挂载项。`)
       return result(
-        row.kind === 'dir' ? '删除空目录' : '删除文件',
-        `将永久删除 ${at(d.path, row.name)}，此操作无法撤销。`,
+        row.kind === 'dir' ? '删除目录' : '删除文件',
+        row.kind === 'dir'
+          ? `将永久删除 ${at(d.path, row.name)} 及其中的所有内容，此操作无法撤销。`
+          : `将永久删除 ${at(d.path, row.name)}，此操作无法撤销。`,
         { path: at(d.path, row.name), version: row.version },
       )
     case 'upload':

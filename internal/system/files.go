@@ -445,7 +445,7 @@ func changeFile(_ context.Context, c change) error {
 			}
 			return setPermissions(d, name, info, mode)
 		}
-		return d.Remove(name) // never remove a non-empty directory
+		return d.RemoveAll(name)
 	default:
 		return errAction
 	}

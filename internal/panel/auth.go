@@ -7,11 +7,12 @@ import (
 	"database/sql"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/net/webdav"
 	"serv-mgr/internal/httpx"
 )
 
@@ -22,24 +23,35 @@ type failure struct {
 }
 
 type App struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	ctx       context.Context
-	instance  string
-	config    Config
-	hash      []byte
-	initial   string
-	Generated bool
-	Address   string
-	sessions  map[string]*session
-	failures  map[string]failure
-	checks    chan struct{}
-	terminals map[string]*terminal
+	mu                 sync.Mutex
+	db                 *sql.DB
+	ctx                context.Context
+	instance           string
+	config             Config
+	hash               []byte
+	initial            string
+	Generated          bool
+	Address            string
+	sessions           map[string]*session
+	failures           map[string]failure
+	checks             chan struct{}
+	terminals          map[string]*terminal
+	webdavRoot         string
+	webdavHandler      *webdav.Handler
+	webdavUsers        map[int64]*webDAVAccount
+	webdavUsersByName  map[string]*webDAVAccount
+	webdavAuth         [32]byte
+	webdavHash         [32]byte
+	webdavUntil        time.Time
+	webdavPasswordHash []byte
+	webdavPasswordFile string
+	WebDAVGenerated    bool
 }
 
 func New(ctx context.Context, db *sql.DB, dir string, reset bool) (*App, error) {
 	a := &App{ctx: ctx, db: db, instance: secret(), sessions: make(map[string]*session), failures: make(map[string]failure),
-		checks: make(chan struct{}, 1), terminals: make(map[string]*terminal)}
+		checks: make(chan struct{}, 1), terminals: make(map[string]*terminal), webdavRoot: filepath.Join(dir, webDAVDirectory),
+		webdavUsers: make(map[int64]*webDAVAccount), webdavUsersByName: make(map[string]*webDAVAccount)}
 	if err := a.load(dir, reset); err != nil {
 		return nil, err
 	}
@@ -47,6 +59,9 @@ func New(ctx context.Context, db *sql.DB, dir string, reset bool) (*App, error) 
 		return nil, err
 	}
 	if err := a.loadSessions(); err != nil {
+		return nil, err
+	}
+	if err := a.initWebDAV(); err != nil {
 		return nil, err
 	}
 	context.AfterFunc(ctx, func() {
@@ -77,12 +92,7 @@ func (a *App) verify(w http.ResponseWriter, r *http.Request, password string) []
 		blockedResponse(w, f.until, now)
 		return nil
 	}
-	var ok bool
-	if digest, prefixed := bytes.CutPrefix(hash, []byte(prehash)); prefixed {
-		ok = bcrypt.CompareHashAndPassword(digest, passwordDigest(password)) == nil
-	} else {
-		ok = len(password) <= 72 && bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
-	}
+	ok := passwordMatches(hash, password)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	host = loginIP(r, a.config.TrustedProxy)
@@ -133,10 +143,17 @@ func sameOrigin(r *http.Request) bool {
 func (a *App) Handler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc("POST /api/settings", a.update)
 	mux.HandleFunc("POST /api/password", a.password)
+	mux.HandleFunc("GET /api/webdav", a.webdavInfo)
+	mux.HandleFunc("POST /api/webdav", a.updateWebDAV)
+	mux.HandleFunc("POST /api/webdav/users", a.updateWebDAVUser)
 	mux.HandleFunc("GET /api/login-bans", a.bans)
 	mux.HandleFunc("POST /api/login-bans", a.unban)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if isWebDAVPath(r.URL.Path) {
+			a.serveWebDAV(w, r)
+			return
+		}
 		if r.Method == http.MethodPost && !sameOrigin(r) {
 			httpx.Error(w, 403, "请通过同源页面访问，反向代理需保留 Host")
 			return

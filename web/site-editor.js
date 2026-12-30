@@ -6,6 +6,27 @@ export function siteRules(site) {
   return site?.proxies || (site?.kind === 'proxy' ? [{ path: '/', target: site.target }] : [])
 }
 
+function currentDomainSuffix(hostname = globalThis.location?.hostname || '') {
+  const host = String(hostname)
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, '')
+  if (!host || host === 'localhost' || host.includes(':') || /^\d+(?:\.\d+){3}$/.test(host)) return ''
+  const labels = host.split('.')
+  return labels.length >= 3 && labels.every((label) => /^[a-z0-9-]+$/.test(label))
+    ? labels.slice(1).join('.')
+    : ''
+}
+
+export function completeSiteDomain(value, hostname = globalThis.location?.hostname || '') {
+  const domain = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.+$/, '')
+  const suffix = currentDomainSuffix(hostname)
+  return domain && !domain.includes('.') && suffix ? domain + '.' + suffix : domain
+}
+
 const check = (name, label, checked) =>
   `<label class="svc-check"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`
 
@@ -16,15 +37,68 @@ const hostOptions = [
   ['custom', '自定义'],
 ]
 
+function splitUpstreamTarget(target) {
+  const value = String(target || '').trim()
+  if (!value) return { address: '127.0.0.1', port: '', protocol: 'http:', path: '' }
+  let url = value
+  if (/^\d+(?:\/|$)/.test(url)) url = 'http://127.0.0.1:' + url
+  else if (!url.includes('://')) url = 'http://' + url
+  try {
+    const parsed = new URL(url)
+    const hostname = parsed.hostname || '127.0.0.1'
+    return {
+      address: hostname.includes(':') && !hostname.startsWith('[') ? '[' + hostname + ']' : hostname,
+      port: parsed.port,
+      protocol: parsed.protocol,
+      path: parsed.pathname === '/' ? '' : parsed.pathname,
+    }
+  } catch {
+    return { address: value, port: '', protocol: 'http:', path: '' }
+  }
+}
+
+function looksLikeUpstreamTarget(value) {
+  return (
+    value.includes('://') ||
+    value.includes('/') ||
+    value.startsWith('[') ||
+    /^\d+(?::\d+)?$/.test(value) ||
+    /^[^\s:]+:\d+(?:\/|$)/.test(value)
+  )
+}
+
+function upstreamTarget(row) {
+  const address = $('[name=upstream]', row).value.trim()
+  const port = $('[name=upstreamPort]', row).value.trim()
+  const protocol = $('[name=upstreamProtocol]', row).value || 'http:'
+  const path = $('[name=upstreamPath]', row).value
+  if (!address && !port) return ''
+  if (!port && looksLikeUpstreamTarget(address)) return address
+  const explicit = address.includes('://') ? splitUpstreamTarget(address) : null
+  const host = explicit?.address || address || '127.0.0.1'
+  const scheme = (explicit?.protocol || protocol).replace(/:$/, '') || 'http'
+  const targetPath = explicit?.path || path
+  return scheme + '://' + host + (port || explicit?.port ? ':' + (port || explicit.port) : '') + targetPath
+}
+
 function ruleFields(rule) {
   const host = rule.host === '$host' ? '' : rule.host || ''
   const custom = host && !hostOptions.some(([key]) => key === host && key !== 'custom')
+  const upstream = splitUpstreamTarget(rule.target)
+  const portAttrs = rule.target
+    ? 'type="number" min="1" max="65535" inputmode="numeric"'
+    : 'required type="number" min="1" max="65535" inputmode="numeric"'
   return `<div class="site-route-head">
     ${field('代理路径', 'path', '/api/', rule.path)}
     ${icon('arrow-right', 16)}
-    ${field('上游地址', 'upstream', '8080 或 https://app.example.com/v1/', rule.target)}
+    <div class="upstream-fields">
+      ${field('上游地址', 'upstream', '127.0.0.1', upstream.address, 'required')}
+      ${field('端口', 'upstreamPort', '8080', upstream.port, portAttrs)}
+    </div>
     <button type="button" class="bare" title="删除规则" aria-label="删除规则" data-remove>${icon('trash-2', 16)}</button>
   </div>
+  <input type="hidden" name="upstreamProtocol" value="${h(upstream.protocol)}">
+  <input type="hidden" name="upstreamPath" value="${h(upstream.path)}">
   <label data-container hidden>从运行中的容器选择<select><option value="">手动填写</option></select></label>
   <div class="site-route-mode">
     ${check('stripPrefix', '去掉代理路径', rule.stripPrefix)}
@@ -74,7 +148,7 @@ function ruleValues(row) {
   const host = get('host').value
   return {
     path: get('path').value.trim(),
-    target: get('upstream').value.trim(),
+    target: upstreamTarget(row),
     stripPrefix: !get('stripPrefix').disabled && get('stripPrefix').checked,
     host: host === 'custom' ? get('customHost').value.trim() : host,
     readTimeout: Number(get('readTimeout').value),
@@ -90,7 +164,7 @@ const directory = (value) => (value.endsWith('/') ? value : value + '/')
 
 function showExample(row) {
   const path = directory($('[name=path]', row).value.trim())
-  let target = $('[name=upstream]', row).value.trim()
+  let target = upstreamTarget(row)
   if (/^\d+(\/|$)/.test(target)) target = '127.0.0.1:' + target
   if (target && !target.includes('://')) target = 'http://' + target
   const replace = /^https?:\/\/[^/]+\/.+/.test(target)
@@ -108,6 +182,7 @@ function showExample(row) {
 }
 
 function siteFields(s) {
+  const suffix = currentDomainSuffix()
   return `<div class="site-fields">
     ${s?.custom ? '<div class="notice">文件含手写配置。表单会读取可识别的参数，未列出的指令继续保留。请预览合并结果，冲突时不会覆盖原文。</div>' : ''}
     <div class="svc-split">
@@ -121,6 +196,7 @@ function siteFields(s) {
         s?.kind,
       )}</select></label>
     </div>
+    ${!s && suffix ? note('只填写一级名称时会自动补全为 名称.' + suffix) : ''}
     <fieldset data-static>
       ${field('网站目录', 'target', '/var/www/example.com', s?.kind === 'static' ? s.target : '')}
       ${note('自动创建目录，保存后可从网站列表点击目录上传文件。')}
@@ -146,8 +222,9 @@ function siteFields(s) {
       <div class="svc-muted" data-destination></div>
     </fieldset>
     <fieldset data-proxies>
-      <div class="svc-between"><b>反向代理</b><button type="button" class="svc-link" data-add>${icon('plus', 15)}添加规则</button></div>
+      <div class="svc-between"><b>反向代理</b><div class="svc-ops"><button type="button" class="svc-link" data-test-proxy>测试连接</button><button type="button" class="svc-link" data-add>${icon('plus', 15)}添加规则</button></div></div>
       <div class="svc-muted" data-help></div>
+      <div class="svc-muted" data-proxy-test role="status" aria-live="polite"></div>
       <div data-rules></div>
     </fieldset>
     <details class="site-options"><summary>请求限制、连接、压缩与日志</summary>
@@ -181,6 +258,8 @@ export function editSite(view, site, api, save) {
   const { domain, kind, target, destination, keepURI } = form.elements
   const rows = $('[data-rules]', form)
   const add = $('[data-add]', form)
+  const testProxy = $('[data-test-proxy]', form)
+  const proxyTest = $('[data-proxy-test]', form)
   let ports,
     rootRule,
     last = ''
@@ -188,8 +267,13 @@ export function editSite(view, site, api, save) {
   function values() {
     const fields = form.elements
     const redirect = kind.value === 'redirect'
+    const completedDomain = completeSiteDomain(domain.value)
+    if (completedDomain !== domain.value.trim()) {
+      domain.value = completedDomain
+      update()
+    }
     return {
-      domain: domain.value.trim(),
+      domain: completedDomain,
       kind: kind.value,
       revision: site?.revision,
       target: redirect ? destination.value : kind.value === 'static' ? target.value : '',
@@ -217,6 +301,9 @@ export function editSite(view, site, api, save) {
     row.innerHTML = ruleFields(rule)
     rows.append(row)
     const input = $('[name=upstream]', row)
+    const port = $('[name=upstreamPort]', row)
+    const protocol = $('[name=upstreamProtocol]', row)
+    const path = $('[name=upstreamPath]', row)
     const selector = $('[data-container] select', row)
     ports ??= containerPorts(api).catch(() => [])
     ports.then((items) => {
@@ -225,12 +312,25 @@ export function editSite(view, site, api, save) {
       selector.parentElement.hidden = false
     })
     selector.onchange = () => {
-      if (selector.value) input.value = selector.value
+      if (selector.value) {
+        const parsed = splitUpstreamTarget(selector.value)
+        input.value = parsed.address
+        port.value = parsed.port
+        protocol.value = parsed.protocol
+        path.value = parsed.path
+      }
       showExample(row)
     }
+    const updatePortRequirement = () => {
+      if (port.dataset.requirePort === 'true') port.required = !looksLikeUpstreamTarget(input.value.trim())
+    }
+    port.dataset.requirePort = String(!rule.target)
     input.oninput = () => {
       selector.value = ''
+      updatePortRequirement()
     }
+    port.oninput = input.oninput
+    updatePortRequirement()
     $('[data-remove]', row).onclick = () => {
       row.remove()
       update()
@@ -273,6 +373,43 @@ export function editSite(view, site, api, save) {
       '/news?id=1 → ' + (keepURI.checked ? url.replace(/\/$/, '') + '/news?id=1' : url)
   }
 
+  testProxy.onclick = async () => {
+    const rules = [...rows.children]
+      .map((row) => ({ row, target: upstreamTarget(row) }))
+      .filter((item) => item.target)
+    if (!rules.length) {
+      proxyTest.textContent = '请先填写上游地址和端口。'
+      return
+    }
+    testProxy.disabled = true
+    proxyTest.textContent = '正在测试…'
+    const results = []
+    try {
+      for (const { row, target } of rules) {
+        const path = $('[name=path]', row).value.trim() || '/'
+        try {
+          const result = await api('/api/sites/action', {
+            op: 'test-upstream',
+            domain: completeSiteDomain(domain.value),
+            path,
+            target,
+          })
+          results.push(
+            path +
+              ' · ' +
+              (result.reachable ? '连接成功' : '连接失败') +
+              (result.status ? ' · HTTP ' + result.status : ''),
+          )
+        } catch (err) {
+          results.push(path + ' · ' + err.message)
+        }
+      }
+      proxyTest.textContent = results.join('；')
+    } finally {
+      testProxy.disabled = false
+    }
+  }
+
   for (const rule of siteRules(site)) addRule(rule)
   add.onclick = () => {
     const row = addRule({ path: '' })
@@ -292,6 +429,13 @@ export function editSite(view, site, api, save) {
     update()
   }
   domain.oninput = destination.oninput = keepURI.onchange = update
+  domain.onblur = () => {
+    const completed = completeSiteDomain(domain.value)
+    if (completed !== domain.value.trim()) {
+      domain.value = completed
+      update()
+    }
+  }
   update()
 
   const preview = document.createElement('button')
@@ -299,6 +443,11 @@ export function editSite(view, site, api, save) {
   preview.textContent = '预览配置'
   $('.svc-footer', form).prepend(preview)
   preview.onclick = async () => {
+    const completed = completeSiteDomain(domain.value)
+    if (completed !== domain.value.trim()) {
+      domain.value = completed
+      update()
+    }
     if (!form.reportValidity()) return
     const error = $('.svc-error', form)
     error.hidden = true

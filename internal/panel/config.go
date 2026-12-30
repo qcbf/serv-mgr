@@ -13,8 +13,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 	"serv-mgr/internal/httpx"
@@ -34,6 +37,10 @@ type Config struct {
 	Terminal           bool   `json:"terminal"`
 	TerminalLimit      int    `json:"terminalLimit"`
 	IdleMinutes        int    `json:"idleMinutes"`
+	WebDAVEnabled      bool   `json:"webdavEnabled"`
+	WebDAVPath         string `json:"webdavPath"`
+	WebDAVUser         string `json:"webdavUser"`
+	WebDAVListen       string `json:"webdavListen"`
 }
 
 var homes = map[string]bool{
@@ -45,6 +52,7 @@ var homes = map[string]bool{
 	"/system/ssh": true, "/system/fail2ban": true, "/system/swap": true,
 	"/system/cleanup":   true,
 	"/settings/general": true, "/settings/daemon": true, "/settings/monitor": true, "/settings/security": true,
+	"/settings/webdav": true,
 	"/settings/update": true,
 }
 
@@ -52,7 +60,30 @@ func (c Config) valid() bool {
 	return strings.TrimSpace(c.Name) != "" && net.ParseIP(c.Bind) != nil && c.Port > 0 && c.Port <= 65535 && homes[c.Home] &&
 		c.Hours >= 0 && c.SessionLimit >= 0 && c.LoginAttempts >= 0 && c.TerminalLimit >= 0 && c.IdleMinutes >= 0 &&
 		c.LoginWindowMinutes > 0 && c.LoginBanMinutes > 0 &&
-		(c.TrustedProxy == "" || (net.ParseIP(c.TrustedProxy) != nil && !net.ParseIP(c.TrustedProxy).IsUnspecified()))
+		(c.TrustedProxy == "" || (net.ParseIP(c.TrustedProxy) != nil && !net.ParseIP(c.TrustedProxy).IsUnspecified())) &&
+		validWebDAVPath(c.WebDAVPath) && validWebDAVUser(c.WebDAVUser) && validWebDAVListen(c.WebDAVListen)
+}
+
+func validWebDAVPath(value string) bool {
+	if value == "" || !filepath.IsAbs(value) || filepath.Clean(value) != value || strings.ContainsRune(value, '\x00') || strings.ContainsFunc(value, unicode.IsControl) {
+		return false
+	}
+	root := filepath.VolumeName(value) + string(filepath.Separator)
+	return value != root
+}
+
+func validWebDAVUser(value string) bool {
+	return value != "" && len(value) <= 128 && utf8.ValidString(value) && strings.TrimSpace(value) == value &&
+		!strings.ContainsRune(value, ':') && !strings.ContainsFunc(value, unicode.IsControl)
+}
+
+func validWebDAVListen(value string) bool {
+	host, port, err := net.SplitHostPort(value)
+	if err != nil || host == "" || strings.TrimSpace(value) != value || net.ParseIP(host) == nil {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n <= 65535
 }
 
 // Very long durations must not wrap and expire immediately.
@@ -97,7 +128,8 @@ func (a *App) load(dir string, reset bool) error {
 	}
 	var data []byte
 	// Preserve the existing policy when upgrading a database without these fields.
-	a.config = Config{SessionLimit: 32, LoginAttempts: 5, LoginWindowMinutes: 1, LoginBanMinutes: 1}
+	a.config = Config{SessionLimit: 32, LoginAttempts: 5, LoginWindowMinutes: 1, LoginBanMinutes: 1,
+		WebDAVEnabled: true, WebDAVPath: filepath.Join(dir, webDAVDirectory), WebDAVUser: webDAVUser, WebDAVListen: webDAVListen}
 	err := a.db.QueryRow("SELECT config,hash FROM panel WHERE id=1").Scan(&data, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		a.config.Name, a.config.Bind, a.config.Port = "ServMgr", "0.0.0.0", 19800
@@ -107,8 +139,27 @@ func (a *App) load(dir string, reset bool) error {
 	} else if err != nil {
 		return err
 	} else {
-		if json.Unmarshal(data, &a.config) != nil || !a.config.valid() {
+		if json.Unmarshal(data, &a.config) != nil {
 			return errors.New("面板配置无效")
+		}
+		if a.config.WebDAVPath == "" {
+			a.config.WebDAVPath = filepath.Join(dir, webDAVDirectory)
+		}
+		if a.config.WebDAVUser == "" {
+			a.config.WebDAVUser = webDAVUser
+		}
+		if a.config.WebDAVListen == "" {
+			a.config.WebDAVListen = webDAVListen
+		}
+		if !a.config.valid() {
+			return errors.New("面板配置无效")
+		}
+		normalized, _ := json.Marshal(a.config)
+		if !bytes.Equal(normalized, data) {
+			if _, err := a.db.Exec("UPDATE panel SET config=? WHERE id=1", normalized); err != nil {
+				return err
+			}
+			data = normalized
 		}
 		if !reset {
 			return nil
@@ -157,6 +208,8 @@ func (a *App) update(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	cfg.TrustedProxy = strings.TrimSpace(cfg.TrustedProxy)
+	current := a.Config()
+	cfg.WebDAVEnabled, cfg.WebDAVPath, cfg.WebDAVUser, cfg.WebDAVListen = current.WebDAVEnabled, current.WebDAVPath, current.WebDAVUser, current.WebDAVListen
 	if !cfg.valid() {
 		httpx.Error(w, 400, "请检查面板名称、监听 IP、端口、会话和登录防护参数")
 		return

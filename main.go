@@ -82,16 +82,24 @@ func run() error {
 
 // Only send the password to a terminal, never to journald or redirected logs.
 func showInitialPassword(file string) {
+	showPassword("初始密码", file)
+}
+
+func showWebDAVPassword(file string) {
+	showPassword("WebDAV 初始密码", file)
+}
+
+func showPassword(label, file string) {
 	for _, out := range []*os.File{os.Stdout, os.Stderr} {
 		if isatty.IsTerminal(out.Fd()) {
 			if password, err := os.ReadFile(file); err == nil {
-				_, _ = fmt.Fprintf(out, "初始密码 %s", password)
+				_, _ = fmt.Fprintf(out, "%s %s", label, password)
 				return
 			}
 			break
 		}
 	}
-	log.Printf("初始密码文件 %s", file)
+	log.Printf("%s 文件 %s", label, file)
 }
 
 func serve(path, bind string, port int, reset bool, service *daemon.Manager) error {
@@ -127,6 +135,9 @@ func serve(path, bind string, port int, reset bool, service *daemon.Manager) err
 	}
 	if app.Generated {
 		showInitialPassword(filepath.Join(path, "initial-password"))
+	}
+	if app.WebDAVGenerated {
+		showWebDAVPassword(filepath.Join(path, "webdav-password"))
 	}
 	frontend, err := assets()
 	if err != nil {
@@ -170,8 +181,26 @@ func serve(path, bind string, port int, reset bool, service *daemon.Manager) err
 	if err != nil {
 		return err
 	}
+	var webDAVServer *http.Server
+	var webDAVListener net.Listener
+	var webDAVDone chan error
+	if cfg.WebDAVEnabled {
+		webDAVListener, err = net.Listen("tcp", cfg.WebDAVListen)
+		if err != nil {
+			_ = listener.Close()
+			return fmt.Errorf("无法监听 WebDAV 地址 %s: %w", cfg.WebDAVListen, err)
+		}
+		webDAVServer = &http.Server{Addr: cfg.WebDAVListen, Handler: security(app.WebDAVHandler()), ReadHeaderTimeout: 6 * time.Second,
+			ReadTimeout: 3 * time.Minute, WriteTimeout: 12 * time.Minute, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 16 << 10,
+			BaseContext: func(net.Listener) context.Context { return ctx }}
+		webDAVDone = make(chan error, 1)
+	}
 	fmt.Printf("面板地址 http://%s\n", app.Address)
 	go func() { done <- srv.Serve(listener) }()
+	if webDAVServer != nil {
+		fmt.Printf("WebDAV 监听 http://%s%s/\n", cfg.WebDAVListen, "/webdav")
+		go func() { webDAVDone <- webDAVServer.Serve(webDAVListener) }()
+	}
 	select {
 	case <-ctx.Done():
 	case <-service.Handoff():
@@ -182,13 +211,19 @@ func serve(path, bind string, port int, reset bool, service *daemon.Manager) err
 		err = errors.New("面板程序已更新，退出并等待 systemd 或 Docker 重新启动")
 	case err = <-done:
 		cancel()
+	case err = <-webDAVDone:
+		cancel()
 	}
 	grace, stop := context.WithTimeout(context.Background(), 8*time.Second)
 	defer stop()
 	if err == http.ErrServerClosed {
 		err = nil
 	}
-	return errors.Join(err, srv.Shutdown(grace), shutdown(grace))
+	var webDAVShutdown error
+	if webDAVServer != nil {
+		webDAVShutdown = webDAVServer.Shutdown(grace)
+	}
+	return errors.Join(err, srv.Shutdown(grace), webDAVShutdown, shutdown(grace))
 }
 
 func routes(api, frontend http.Handler) http.Handler {
@@ -197,6 +232,8 @@ func routes(api, frontend http.Handler) http.Handler {
 		mux.Handle(old, http.RedirectHandler("/terminal/settings", http.StatusFound))
 	}
 	mux.Handle("/api/", api)
+	mux.Handle("/webdav", api)
+	mux.Handle("/webdav/", api)
 	mux.Handle("/", frontend)
 	return security(mux)
 }

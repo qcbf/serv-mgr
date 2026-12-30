@@ -2,13 +2,17 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type proxyRule struct {
@@ -67,6 +71,34 @@ func proxyTarget(value string) string {
 		target = "127.0.0.1:" + target
 	}
 	return "http://" + target
+}
+
+func probeProxyTarget(ctx context.Context, target string) (int, error) {
+	target = proxyTarget(strings.TrimSpace(target))
+	u, err := httpTarget(target)
+	if err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return 0, errors.New("无法创建上游测试请求")
+	}
+	req.Header.Set("User-Agent", "serv-mgr upstream check")
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("无法连接上游：%w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.CopyN(io.Discard, resp.Body, 4096)
+	return resp.StatusCode, nil
 }
 
 func (p *proxyRule) normalize() {

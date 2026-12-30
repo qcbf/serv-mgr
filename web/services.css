@@ -429,6 +429,11 @@
   margin-bottom: 8px;
   color: var(--muted);
 }
+.upstream-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(96px, 1fr);
+  gap: 8px;
+}
 .site-route-head button:hover {
   color: var(--red);
 }
@@ -488,9 +493,13 @@
   .site-route-head > svg {
     display: none;
   }
-  .site-route-head label:nth-of-type(2) {
+  .site-route-head .upstream-fields {
     grid-row: 2;
     grid-column: 1/-1;
+  }
+  .site-route-head > button {
+    grid-row: 1;
+    grid-column: 2;
   }
   .svc-dialog:has(.site-fields) .svc-footer {
     gap: 6px;

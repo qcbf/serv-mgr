@@ -210,6 +210,7 @@ func (m *certificateManager) sitesList(w http.ResponseWriter, r *http.Request) {
 
 type siteInput struct {
 	Op, Domain, Kind, Target, Email       string
+	Path                                  string
 	SPA                                   bool
 	Index, Revision, Content              string
 	Proxies                               []proxyRule
@@ -379,6 +380,34 @@ func (m *certificateManager) sitesAction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	a.Domain = strings.ToLower(strings.TrimSpace(a.Domain))
+	if a.Op == "test-upstream" {
+		target := strings.TrimSpace(a.Target)
+		if target == "" && validDomain(a.Domain) {
+			site, _, err := readSite(configPath(a.Domain), a.Domain)
+			if err != nil {
+				httpx.Error(w, 400, err.Error())
+				return
+			}
+			rules := site.proxyRules()
+			for _, rule := range rules {
+				if rule.Path == a.Path || (a.Path == "" && rule.Path == "/") {
+					target = rule.Target
+					break
+				}
+			}
+		}
+		if strings.TrimSpace(target) == "" {
+			httpx.Error(w, 400, "请填写上游地址和端口")
+			return
+		}
+		status, err := probeProxyTarget(r.Context(), target)
+		if err != nil {
+			httpx.Error(w, 400, err.Error())
+			return
+		}
+		httpx.JSON(w, map[string]any{"ok": true, "reachable": true, "status": status})
+		return
+	}
 	if a.Op == "delete" {
 		if !validDomain(a.Domain) {
 			httpx.Error(w, 400, "请输入完整域名")

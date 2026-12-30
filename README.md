@@ -61,6 +61,7 @@ Go 服务、SQLite 存储和前端资源打包在一个可执行文件中。安�
 - **容器管理**　管理本机 Docker 容器、镜像、卷和网络，查看和筛选容器日志。
 - **网站与 HTTPS**　配置 Nginx 静态站、反向代理和重定向，申请、绑定并自动续签 TLS 证书。
 - **主机运维**　管理 SSH 登录和授权密钥、Fail2ban、文件和交换空间，对日志与缓存执行定时清理。
+- **WebDAV 文件挂载**　在可配置目录上提供多账户 WebDAV 服务，每个账户可绑定独立目录，支持常用文件管理器挂载、浏览、下载、上传、目录操作、重命名、删除和文件锁。
 - **部署与更新**　通过 systemd 设置开机启动和异常重启，在面板中上传 ZIP 更新。
 
 ## 快速开始
@@ -150,6 +151,29 @@ ssh -N -L 127.0.0.1:19800:127.0.0.1:19800 user@server
 2. 用独立域名配置 Nginx。在安装包的 `nginx-panel.conf.example` 中替换域名、证书路径和后端端口，保存到 `/etc/nginx/conf.d/panel.conf`。示例依赖已有域名证书，续签及 Nginx 重载由用户自行管理。
 3. 执行 `sudo nginx -t && sudo systemctl reload nginx`，再从 HTTPS 地址验证登录和终端连接。请保留原始 `Host`（包括非标准端口）、WebSocket 升级头和根路径转发。外网无需开放 19800 端口。
 
+### WebDAV 文件挂载
+
+登录面板后打开「设置 → WebDAV 文件」，可以单独设置启用状态和后端监听地址，并新增多个 WebDAV 账户。每个账户都可以设置独立的用户名、密码和共享目录，登录后只能看到自己的目录。修改账户密码后旧凭据立即失效，WebDAV 密码与面板登录密码相互独立。删除账户时，空共享目录会一起删除，包含文件的目录会在二次确认后决定是否删除。新安装会为首个账户生成独立随机密码，首次启动时只在终端显示，密码文件位于数据目录的 `webdav-password`。
+
+共享目录默认是数据目录下的 `webdav/`，也可以改成其他绝对路径。程序启动时会自动创建目录，其他数据文件不会通过 WebDAV 暴露。服务支持浏览、下载、上传、新建目录、重命名、覆盖、删除，以及 Windows 和 macOS 文件管理器常用的 `OPTIONS`、`PROPFIND`、`LOCK` 和 `UNLOCK` 请求。
+
+如果不希望公开面板域名，可以给 WebDAV 使用单独的 Nginx 域名，将 `/webdav/` 转发到 WebDAV 监听地址。例如 `dav.example.com` 转发到 `http://127.0.0.1:19801`，客户端使用 `https://dav.example.com/webdav/`，不同账户共用这个地址并使用各自的凭据。请优先通过 HTTPS 挂载。Windows 可在「此电脑」中选择「添加一个网络位置」，macOS 可在 Finder 的「前往 → 连接服务器」中输入地址。使用 Nginx 反向代理时，保留所有请求方法并关闭请求体缓冲，随包的示例配置已经包含这些设置。修改监听地址后需要重启 ServMgr。
+
+独立域名可以使用下面的 Nginx location。证书和 `server_name` 请替换成自己的配置。
+
+```nginx
+location /webdav/ {
+    proxy_pass http://127.0.0.1:19801;
+    proxy_request_buffering off;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 750s;
+    proxy_send_timeout 750s;
+}
+```
+
 
 查看日志可执行 `sudo journalctl -u serv-mgr -n 80`。忘记密码时按以下顺序恢复。
 
@@ -179,7 +203,7 @@ sudo cat /var/lib/serv-mgr/initial-password
 
 ### 配置反向代理
 
-在「网站 → 网站列表」创建或编辑网站。要让前端和 API 共用域名，可在「静态网站」下添加代理规则。要把整个网站转发到其他服务，选择「反向代理」并保留 `/` 规则。上游支持本机端口、容器已映射的 TCP 端口、HTTP 或 HTTPS 地址。表单会显示示例请求的转发结果。
+在「网站 → 网站列表」创建或编辑网站。域名只填写一级名称时，面板会按当前访问地址自动补全。要让前端和 API 共用域名，可在「静态网站」下添加代理规则。要把整个网站转发到其他服务，选择「反向代理」并保留 `/` 规则。上游填写地址和端口，地址默认 `127.0.0.1`，只填写端口即可连接本机服务。也支持容器已映射的 TCP 端口以及已有的 HTTP 或 HTTPS 地址。点击「测试连接」可从面板服务器检查当前上游是否可达，表单会显示示例请求的转发结果。
 
 | 代理路径 | 上游地址 | 去掉代理路径 | 请求 `/api/users?id=1` 的转发结果 |
 | --- | --- | --- | --- |

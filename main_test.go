@@ -67,6 +67,9 @@ func TestRoutes(t *testing.T) {
 	if w := get("/api/monitor/now"); w.Body.String() != payload {
 		t.Fatal("live data changed")
 	}
+	if w := get("/webdav/"); w.Body.String() != payload {
+		t.Fatal("WebDAV route was not sent to the API handler")
+	}
 	w := get("/assets/app.js")
 	if w.Header().Get("Content-Encoding") != "gzip" || w.Body.Len() >= len(payload) {
 		t.Fatal("failed to serve the compressed ZIP entry")

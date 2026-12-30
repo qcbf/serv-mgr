@@ -125,11 +125,21 @@ func TestLinuxFilesHTTP(t *testing.T) {
 	if json.Unmarshal([]byte(listing), &result) != nil || len(result.Entries) != 1 || result.Entries[0].Name != "hello.txt" {
 		t.Fatalf("invalid listing %q", listing)
 	}
-	i, err := os.Stat(dir)
+	nonEmpty := filepath.Join(base, "non-empty")
+	if err := os.MkdirAll(filepath.Join(nonEmpty, "nested"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmpty, "nested", "file.txt"), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nonEmptyInfo, err := os.Stat(nonEmpty)
 	if err != nil {
 		t.Fatal(err)
 	}
-	changeFile(change{Action: "remove", Path: dir, Version: revision(i), Confirm: true}, 400)
+	changeFile(change{Action: "remove", Path: nonEmpty, Version: revision(nonEmptyInfo), Confirm: true}, 200)
+	if _, err := os.Stat(nonEmpty); !os.IsNotExist(err) {
+		t.Fatalf("non-empty directory was not removed recursively: %v", err)
+	}
 	changeFile(change{Action: "remove", Path: path, Version: result.Entries[0].Version, Confirm: true}, 200)
 	do("POST", upload+"&mode=644", "web", 200)
 	info, err = os.Stat(path)

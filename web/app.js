@@ -27,6 +27,7 @@ const menus = {
       daemon: '面板守护',
       monitor: '监控与流量',
       security: '登录密码',
+      webdav: 'WebDAV 文件',
       update: '更新',
     },
   ],
