@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"serv-mgr/internal/hostcmd"
 )
 
 func resolver() (string, bool) {
@@ -63,7 +65,7 @@ func networkInfo(r *http.Request) (data, error) {
 	info := data{"interfaces": nics, "hosts": hosts, "hostsVersion": digest(hosts), "canHosts": hostsErr == nil,
 		"dns": nameservers(resolv), "dnsVersion": digest(resolv), "editable": editable}
 	if !editable && installed("resolvectl") {
-		if out, err := command(r.Context(), 3*time.Second, "resolvectl", "dns"); err == nil {
+		if out, err := hostcmd.Output(r.Context(), 3*time.Second, "resolvectl", "dns"); err == nil {
 			info["resolved"] = out
 		}
 	}

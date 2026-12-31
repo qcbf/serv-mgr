@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 )
 
@@ -373,7 +374,7 @@ func (m *certificateManager) deleteCertificate(ctx context.Context, id string) e
 		return err
 	}
 	if err == nil && installed("nginx") {
-		out, err := httpx.Run(ctx, 15*time.Second, "nginx", "-T")
+		out, err := hostcmd.Run(ctx, 15*time.Second, "nginx", "-T")
 		if err != nil || len(out) >= 512<<10 {
 			return errors.New("无法确认 Nginx 是否使用这张证书，请检查 Nginx 配置后重试")
 		}

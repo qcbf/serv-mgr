@@ -139,6 +139,11 @@ func (a *App) load(dir string, reset bool) error {
 	} else if err != nil {
 		return err
 	} else {
+		var legacy struct {
+			PublicEnabled bool `json:"webdavPublicEnabled"`
+		}
+		_ = json.Unmarshal(data, &legacy)
+		a.webdavLegacyPublic = legacy.PublicEnabled
 		if json.Unmarshal(data, &a.config) != nil {
 			return errors.New("面板配置无效")
 		}

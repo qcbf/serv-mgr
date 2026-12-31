@@ -1,14 +1,14 @@
 import { bytes } from './ui.js'
 // Reuse the same series colors across all three time scales.
 export const palette = {
-  cpu: '#507ba9',
-  memory: '#b28047',
-  load: '#756898',
-  disk: '#a67b48',
-  rx: '#49779c',
-  tx: '#9172a2',
-  read: '#66789e',
-  write: '#b2725b',
+  cpu: '#13775b',
+  memory: '#b47525',
+  load: '#7862a1',
+  disk: '#98652f',
+  rx: '#217e89',
+  tx: '#9064a4',
+  read: '#4b72a2',
+  write: '#bc6046',
 }
 const pair = (k, label) => [k, label, palette[k]]
 const cpu = pair('cpu', 'CPU'),
@@ -21,12 +21,14 @@ export const charts = {
   io: { title: '磁盘 I/O', series: [pair('read', '读取'), pair('write', '写入')], speed: true },
   disk: { title: '磁盘使用率', series: [pair('disk', '根分区')], percent: true },
 }
+export const chartValue = (opt, v) =>
+  opt.speed ? bytes(v) + '/s' : Number(v.toFixed(2)) + (opt.percent ? '%' : '')
 function gradient(id, color) {
   return `<linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".18"/><stop offset="1" stop-color="${color}" stop-opacity=".008"/></linearGradient>`
 }
 function line(xy, id, color, end, width = 2) {
   if (xy.length === 1) return `<circle cx="${xy[0][0]}" cy="${xy[0][1]}" r="3" fill="${color}"/>`
-  const d = 'M' + xy.map((p) => p.map((v) => v.toFixed(1)).join(' ')).join('L')
+  const d = 'M' + xy.map(([x, y]) => x.toFixed(1) + ' ' + y.toFixed(1)).join('L')
   return `<path d="${d}V${end}H${xy[0][0]}Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"/>`
 }
 export function smallChart(data, key, color) {
@@ -47,7 +49,7 @@ export function graph(box, points, key, step, pick, pinned) {
     series = opt.series
   if (!points.length) {
     box.innerHTML = '<div class="empty">此时段暂无采样数据</div>'
-    box.onpointermove = box.onclick = box.onkeydown = box.onpointerleave = null
+    box.onpointermove = box.onclick = box.onkeydown = box.onpointerleave = box.onblur = null
     return
   }
   const small = box.id !== 'graph'
@@ -60,7 +62,8 @@ export function graph(box, points, key, step, pick, pinned) {
   const from = points[0].ts,
     to = points.at(-1).ts,
     duration = to - from
-  const max = Math.max(1, ...series.flatMap(([k]) => points.map((p) => p[k])))
+  let max = 1
+  for (const [k] of series) for (const p of points) max = Math.max(max, p[k])
   const ceil = opt.percent
     ? Math.min(100, Math.ceil(max / 20) * 20)
     : opt.speed
@@ -68,7 +71,7 @@ export function graph(box, points, key, step, pick, pinned) {
       : Math.ceil(max * 2) / 2
   const x = (p) => (duration ? L + ((R - L) * (p.ts - from)) / duration : R)
   const y = (v) => B - ((B - T) * v) / ceil
-  const format = (v) => (opt.speed ? bytes(v) + '/s' : Number(v.toFixed(2)) + (opt.percent ? '%' : ''))
+  const format = (v) => chartValue(opt, v)
   const stamp = (ts, full) => {
     const d = new Date(ts * 1000),
       day = String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0')
@@ -84,7 +87,7 @@ export function graph(box, points, key, step, pick, pinned) {
   const steps = small ? 2 : 4
   for (let i = 0; i <= steps; i++) {
     const v = (ceil * i) / steps
-    svg += `<path d="M${L} ${y(v)}H${R}" stroke="#dfe4e9" stroke-dasharray="${i ? '4 4' : 'none'}"/><text x="${L - 9}" y="${y(v) + 4}" text-anchor="end">${format(v)}</text>`
+    svg += `<path d="M${L} ${y(v)}H${R}" stroke="var(--line)" stroke-dasharray="${i ? '4 4' : 'none'}"/><text x="${L - 9}" y="${y(v) + 4}" text-anchor="end">${format(v)}</text>`
   }
   const ticks = Math.max(1, Math.min(points.length - 1, Math.floor((R - L) / (duration >= 86400 ? 102 : 77))))
   for (let i = duration ? 0 : ticks; i <= ticks; i++) {
@@ -103,7 +106,7 @@ export function graph(box, points, key, step, pick, pinned) {
     })
   }
   if (pinned && pinned.ts >= from && pinned.ts <= to)
-    svg += `<path d="M${x(pinned)} ${T} V${B}" stroke="#728198" stroke-dasharray="3 3"/>`
+    svg += `<path d="M${x(pinned)} ${T} V${B}" stroke="var(--primary)" stroke-dasharray="3 3"/>`
   box.innerHTML = svg + '<g></g></svg><div class="readout" hidden></div>'
   const marker = box.querySelector('g'),
     tip = box.querySelector('.readout')
@@ -113,7 +116,7 @@ export function graph(box, points, key, step, pick, pinned) {
     const p = points[i],
       pos = x(p)
     marker.innerHTML =
-      `<path d="M${pos} ${T}V${B}" stroke="#8292a8" stroke-dasharray="3 3"/>` +
+      `<path d="M${pos} ${T}V${B}" stroke="var(--muted)" stroke-dasharray="3 3"/>` +
       series
         .map(
           ([k, , c]) =>
@@ -140,7 +143,10 @@ export function graph(box, points, key, step, pick, pinned) {
     }
     return lo
   }
-  box.onpointermove = (e) => show(nearest(e))
+  box.onpointermove = (e) => {
+    const next = nearest(e)
+    if (tip.hidden || next !== index) show(next)
+  }
   box.onpointerleave = box.onblur = () => {
     marker.innerHTML = ''
     tip.hidden = true
@@ -148,8 +154,8 @@ export function graph(box, points, key, step, pick, pinned) {
   box.onclick = (e) => {
     const p = points[nearest(e)]
     const py = e.clientY - box.getBoundingClientRect().top
-    const closest = series.slice().sort(([a], [b]) => Math.abs(y(p[a]) - py) - Math.abs(y(p[b]) - py))[0][0]
-    pick(p, key === 'cpu' ? closest : key)
+    const metric = key === 'cpu' && Math.abs(y(p.memory) - py) < Math.abs(y(p.cpu) - py) ? 'memory' : key
+    pick(p, metric)
   }
   box.onkeydown = (e) => {
     if (e.key === 'Enter') pick(points[index], key)

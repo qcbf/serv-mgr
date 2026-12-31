@@ -1,5 +1,7 @@
 import { confirmAction } from './ui.js'
 
+export const filePath = (dir, name) => (dir === '/' ? '' : dir) + '/' + name
+
 export async function uploadSystemFile(api, path, file, mode) {
   const endpoint = '/api/system/upload?'
   const params = new URLSearchParams({ path })

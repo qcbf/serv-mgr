@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"serv-mgr/internal/httpx"
+	"serv-mgr/internal/hostcmd"
 )
 
 const (
@@ -319,12 +319,12 @@ func commitConfig(name string, before, after []byte, apply func() error) error {
 
 func checkAndReload(ctx context.Context, domain string) error {
 	const timeout = 15 * time.Second
-	if err := command(ctx, timeout, "nginx", "-t"); err != nil {
+	if err := hostcmd.Check(ctx, timeout, "nginx", "-t"); err != nil {
 		return err
 	}
 	if domain != "" {
 		// Never return the dumped configuration to a browser.
-		out, err := httpx.Run(ctx, timeout, "nginx", "-T")
+		out, err := hostcmd.Run(ctx, timeout, "nginx", "-T")
 		if err != nil || !strings.Contains(out, "# configuration file "+configPath(domain)+":") {
 			return errors.New("无法确认 Nginx 加载了此网站，请检查 nginx.conf 的 conf.d/*.conf 引用")
 		}
@@ -332,7 +332,7 @@ func checkAndReload(ctx context.Context, domain string) error {
 			return errors.New("Nginx 已有相同域名的站点")
 		}
 	}
-	return command(ctx, timeout, "nginx", "-s", "reload")
+	return hostcmd.Check(ctx, timeout, "nginx", "-s", "reload")
 }
 
 func ensureRoot(path string) error {

@@ -1,8 +1,14 @@
+#app:has(main.has-terminal) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+}
 main.has-terminal {
-  padding-block: 6px;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 .terminal-shell {
-  height: calc(100dvh - var(--header-height) - 12px);
   min-height: 380px;
   display: flex;
   flex-direction: column;
@@ -27,9 +33,9 @@ main.has-terminal {
 .term-toolbar {
   gap: 4px;
   padding: 2px 8px;
-  background: #f4f5f7;
+  background: var(--raised);
   border-bottom: 1px solid var(--border);
-  color: #495869;
+  color: var(--label);
 }
 #term-tabs {
   overflow-x: auto;
@@ -40,6 +46,15 @@ main.has-terminal {
 .term-tools {
   margin-left: auto;
   gap: 4px;
+}
+.term-tools a {
+  display: inline-flex;
+  padding: 5px 6px;
+  color: inherit;
+  border-radius: 5px;
+}
+.term-tools a:hover {
+  background: var(--tint);
 }
 .term-toolbar .term-label {
   gap: 2px;
@@ -53,8 +68,8 @@ main.has-terminal {
   text-overflow: ellipsis;
 }
 .term-label.chosen {
-  background: #e4ebf4;
-  color: #3c5779;
+  background: var(--tint);
+  color: var(--primary-hover);
 }
 .term-toolbar button.bare {
   padding: 3px 6px;
@@ -94,8 +109,8 @@ main.has-terminal {
   position: absolute;
   white-space: pre;
   color: #fff;
-  background: #263b59;
-  border-bottom: 1px solid #aac7ff;
+  background: var(--ink);
+  border-bottom: 1px solid #a7d9b6;
   pointer-events: none;
   z-index: 4;
 }
@@ -143,7 +158,7 @@ main.has-terminal {
   right: 15px;
   padding: 4px;
   background: var(--surface);
-  box-shadow: 0 3px 10px #29364929;
+  box-shadow: 0 3px 10px #23423329;
   border-radius: 8px;
   z-index: 5;
   max-width: 94%;
@@ -169,7 +184,7 @@ main.has-terminal {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 7px;
-  box-shadow: 0 4px 16px #1b263644;
+  box-shadow: 0 4px 16px #223b3444;
 }
 .term-menu button.bare {
   width: 100%;
@@ -207,7 +222,7 @@ main.has-terminal {
 }
 .term-transfer-files a:hover,
 .term-transfer-files a:focus-visible {
-  background: #f4f5f7;
+  background: var(--raised);
 }
 .term-transfer-files a:focus-visible {
   outline-offset: -2px;
@@ -222,9 +237,6 @@ main.has-terminal {
   overflow-wrap: anywhere;
 }
 @media (max-width: 890px) {
-  .terminal-shell {
-    height: calc(100dvh - 140px);
-  }
   .term-help {
     display: none;
   }
@@ -241,9 +253,18 @@ main.has-terminal {
     grid-template-columns: minmax(0, 1fr);
   }
   .term-tools {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
     flex-basis: 100%;
-    flex-wrap: wrap;
-    justify-content: space-around;
+  }
+  .term-tools a,
+  .term-tools button.bare {
+    padding: 4px 0;
+    min-height: 30px;
+    justify-content: center;
+    align-items: center;
   }
   .term-node {
     inset: 8px 4px 5px 6px;
@@ -256,26 +277,12 @@ main.has-terminal {
     font-size: 11px;
     padding: 3px 6px;
   }
-  main.has-terminal {
-    width: 97%;
-    padding: 8px 0;
-  }
   .terminal-shell {
-    height: calc(100dvh - 168px);
     min-height: 300px;
   }
   .term-foot {
     padding-inline: 8px;
   }
-}
-.term-tools a {
-  display: inline-flex;
-  padding: 5px 6px;
-  color: inherit;
-  border-radius: 5px;
-}
-.term-tools a:hover {
-  background: #e4ebf4;
 }
 .terminal-preview {
   margin: 0;

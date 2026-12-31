@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 )
 
@@ -65,7 +66,7 @@ func New(template, dir, bind string, port int) *Manager {
 	for _, p := range []string{"/usr/bin/systemctl", "/bin/systemctl"} {
 		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0 {
 			m.systemctl = func(ctx context.Context, args ...string) (string, error) {
-				return httpx.Run(ctx, 15*time.Second, p, append([]string{"--no-pager", "--no-ask-password"}, args...)...)
+				return hostcmd.Run(ctx, 15*time.Second, p, append([]string{"--no-pager", "--no-ask-password"}, args...)...)
 			}
 			break
 		}

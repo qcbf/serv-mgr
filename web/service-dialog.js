@@ -1,13 +1,6 @@
 import { esc as h } from './ui.js'
 
 export const note = (text) => `<div class="svc-muted">${h(text)}</div>`
-export const options = (values, selected) =>
-  values
-    .map(
-      ([value, label]) =>
-        `<option value="${h(value)}" ${value === selected ? 'selected' : ''}>${h(label)}</option>`,
-    )
-    .join('')
 export const field = (label, key, placeholder, value = '', attrs = 'required') =>
   `<label>${label}<input name="${key}" placeholder="${h(placeholder)}" value="${h(value)}" ${attrs}></label>`
 

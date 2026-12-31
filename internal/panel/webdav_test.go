@@ -3,10 +3,13 @@ package panel
 import (
 	"database/sql"
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +29,9 @@ func TestWebDAVListenValidation(t *testing.T) {
 		if got := normalizeWebDAVListen(value); got != "127.0.0.1:19801" {
 			t.Errorf("WebDAV listen address was not normalized: %q -> %q", value, got)
 		}
+	}
+	if got := webDAVListenDisplay("127.0.0.1:19801"); got != "127.0.0.1:19801" {
+		t.Errorf("WebDAV listen address display unexpectedly added a path: %q", got)
 	}
 }
 
@@ -67,6 +73,19 @@ func TestWebDAVAuthenticationAndFileOperations(t *testing.T) {
 	if w := webDAVRequest(h, http.MethodGet, "/webdav/hello.txt", webDAVUser, password, ""); w.Code != http.StatusOK || w.Body.String() != "hello webdav" {
 		t.Fatalf("WebDAV GET failed: %d %q", w.Code, w.Body.String())
 	}
+	if w := webDAVRequest(h, "MKCOL", "/webdav/public", webDAVUser, password, ""); w.Code != http.StatusCreated {
+		t.Fatalf("creating a private folder named public: %d", w.Code)
+	}
+	const privatePath = "/webdav/public/report.txt"
+	if w := webDAVRequest(h, http.MethodPut, privatePath, webDAVUser, password, "private"); w.Code != http.StatusCreated {
+		t.Fatalf("private PUT under public/: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodGet, privatePath, webDAVUser, password, ""); w.Code != http.StatusOK || w.Body.String() != "private" {
+		t.Fatalf("private GET under public/: %d %q", w.Code, w.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, privatePath, "", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("anonymous GET of private file under public/: %d", w.Code)
+	}
 	if w := webDAVRequest(h, "MKCOL", "/webdav/sub", webDAVUser, password, ""); w.Code != http.StatusCreated {
 		t.Fatalf("WebDAV MKCOL failed: %d %s", w.Code, w.Body.String())
 	}
@@ -84,7 +103,7 @@ func TestWebDAVAuthenticationAndFileOperations(t *testing.T) {
 	if w := webDAVRequest(h, http.MethodGet, "/webdav/hello.txt", webDAVUser, password, ""); w.Code != http.StatusNotFound {
 		t.Fatalf("deleted WebDAV file still served: %d", w.Code)
 	}
-	root := a.webdavRoot
+	root := a.Config().WebDAVPath
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
 		t.Fatalf("WebDAV directory missing: %s %v", root, err)
 	}
@@ -103,6 +122,112 @@ func TestWebDAVAuthenticationAndFileOperations(t *testing.T) {
 	}
 }
 
+func TestWebDAVPublicHTTPPreview(t *testing.T) {
+	a, h, panelPassword := testPanel(t)
+	cookie, csrf := signIn(t, h, panelPassword)
+	root := a.Config().WebDAVPath
+	if err := os.MkdirAll(filepath.Join(root, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("public hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	user := firstWebDAVUser(a.webdavUsers)
+	a.mu.Unlock()
+	if user == nil {
+		t.Fatal("missing default WebDAV account")
+	}
+	body, _ := json.Marshal(map[string]any{
+		"id":           user.id,
+		"username":     user.username,
+		"path":         user.path,
+		"httpDownload": true,
+		"httpPreview":  true,
+	})
+	if response := request(h, "/api/webdav/users", string(body), local, csrf, cookie); response.Code != http.StatusOK {
+		t.Fatalf("enabling account HTTP options failed: %d %s", response.Code, response.Body.String())
+	}
+	publicURL := "/webdav/public/" + url.PathEscape(user.username) + "/"
+	if w := webDAVRequest(h, http.MethodGet, publicURL+"hello.txt", "", "", ""); w.Code != http.StatusOK || w.Body.String() != "public hello" {
+		t.Fatalf("anonymous HTTP download failed: %d %q", w.Code, w.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL, "", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "hello.txt") || !strings.Contains(w.Body.String(), "nested/") {
+		t.Fatalf("anonymous HTTP directory preview failed: %d %s", w.Code, w.Body.String())
+	}
+	// Browsers may reuse Basic credentials from /webdav/ on public links.
+	password := strings.TrimSpace(readWebDAVPassword(t, a))
+	if w := webDAVRequest(h, http.MethodGet, publicURL, user.username, password, ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "hello.txt") {
+		t.Errorf("directory preview with cached credentials: %d %q", w.Code, w.Body.String())
+	}
+	if w := webDAVRequest(a.WebDAVHandler(), http.MethodHead, publicURL+"hello.txt", user.username, password, ""); w.Code != http.StatusOK || w.Body.Len() != 0 || w.Header().Get("Content-Length") != strconv.Itoa(len("public hello")) {
+		t.Errorf("public HEAD with cached credentials: %d %v %q", w.Code, w.Header(), w.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL+"hello.txt", user.username, "stale", ""); w.Code != http.StatusOK || w.Body.String() != "public hello" {
+		t.Errorf("public download with stale credentials: %d %q", w.Code, w.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, strings.TrimSuffix(publicURL, "/"), "", "", ""); w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != publicURL {
+		t.Fatalf("directory redirect failed: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	const name = "文档 #&.txt"
+	const content = "嵌套目录"
+	if err := os.WriteFile(filepath.Join(root, "nested", name), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nested := publicURL + "nested/"
+	link := `href="./` + html.EscapeString(url.PathEscape(name)) + `"`
+	if w := webDAVRequest(h, http.MethodGet, nested, "", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), link) || !strings.Contains(w.Body.String(), "文档 #&amp;.txt") {
+		t.Fatalf("nested preview: %d %s", w.Code, w.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodHead, nested+url.PathEscape(name), "", "", ""); w.Code != http.StatusOK || w.Body.Len() != 0 || w.Header().Get("Content-Length") != strconv.Itoa(len(content)) {
+		t.Fatalf("public HEAD: %d %v %q", w.Code, w.Header(), w.Body.String())
+	}
+	if w := webDAVRequest(h, "PROPFIND", publicURL, "", "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous PROPFIND was accepted: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodPut, publicURL+"anonymous.txt", "", "", "public"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous PUT was accepted: %d", w.Code)
+	}
+	body, _ = json.Marshal(map[string]any{
+		"id":           user.id,
+		"username":     user.username,
+		"path":         user.path,
+		"httpDownload": false,
+		"httpPreview":  true,
+	})
+	if response := request(h, "/api/webdav/users", string(body), local, csrf, cookie); response.Code != http.StatusOK {
+		t.Fatalf("disabling account HTTP download failed: %d %s", response.Code, response.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL+"hello.txt", "", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("anonymous HTTP download remained enabled: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL+"hello.txt", user.username, "stale", ""); w.Code != http.StatusNotFound {
+		t.Errorf("disabled public download with stale credentials: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL, "", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `href="./hello.txt"`) {
+		t.Fatalf("HTTP directory preview did not remain independent: %d %s", w.Code, w.Body.String())
+	}
+	body, _ = json.Marshal(map[string]any{
+		"id":           user.id,
+		"username":     user.username,
+		"path":         user.path,
+		"httpDownload": true,
+		"httpPreview":  false,
+	})
+	if response := request(h, "/api/webdav/users", string(body), local, csrf, cookie); response.Code != http.StatusOK {
+		t.Fatalf("disabling account HTTP preview failed: %d %s", response.Code, response.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL+"hello.txt", "", "", ""); w.Code != http.StatusOK {
+		t.Fatalf("HTTP download did not remain independent: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL, "", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("anonymous HTTP directory preview remained enabled: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodGet, publicURL, user.username, password, ""); w.Code != http.StatusNotFound {
+		t.Errorf("disabled preview with cached credentials: %d", w.Code)
+	}
+}
+
 func TestWebDAVInfoRequiresPanelSession(t *testing.T) {
 	_, h, password := testPanel(t)
 	if w := request(h, "/api/webdav", "", "", "", nil); w.Code != http.StatusUnauthorized {
@@ -110,7 +235,7 @@ func TestWebDAVInfoRequiresPanelSession(t *testing.T) {
 	}
 	cookie, csrf := signIn(t, h, password)
 	w := request(h, "/api/webdav", "", "", csrf, cookie)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"webdav"`) || !strings.Contains(w.Body.String(), `"listen":"127.0.0.1:19801/webdav"`) || !strings.Contains(w.Body.String(), `"passwordSet":true`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"webdav"`) || !strings.Contains(w.Body.String(), `"listen":"127.0.0.1:19801"`) || !strings.Contains(w.Body.String(), `"passwordSet":true`) {
 		t.Fatalf("WebDAV info failed: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -214,7 +339,35 @@ func TestWebDAVMultipleUsersHaveSeparateCredentialsAndRoots(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "alice.txt")); err != nil {
 		t.Fatalf("alice file was not written to her root: %v", err)
 	}
-	if w := webDAVRequest(h, http.MethodGet, "/webdav/alice.txt", webDAVUser, strings.TrimSpace(readWebDAVPassword(t, a)), ""); w.Code != http.StatusNotFound {
+	publicOptions, _ := json.Marshal(map[string]any{
+		"id":           aliceID,
+		"username":     "alice",
+		"path":         root,
+		"httpDownload": true,
+		"httpPreview":  false,
+	})
+	if response := request(h, "/api/webdav/users", string(publicOptions), local, csrf, cookie); response.Code != http.StatusOK {
+		t.Fatalf("enabling alice HTTP download failed: %d %s", response.Code, response.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, "/webdav/public/alice/alice.txt", "", "", ""); w.Code != http.StatusOK || w.Body.String() != "alice file" {
+		t.Fatalf("alice public HTTP download failed: %d %q", w.Code, w.Body.String())
+	}
+	// A cached login must never substitute a private file at the same path.
+	privateDir := filepath.Join(a.Config().WebDAVPath, "public", "alice")
+	if err := os.MkdirAll(privateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(privateDir, "alice.txt"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	password := strings.TrimSpace(readWebDAVPassword(t, a))
+	if w := webDAVRequest(h, http.MethodGet, "/webdav/public/alice/alice.txt", webDAVUser, password, ""); w.Code != http.StatusOK || w.Body.String() != "alice file" {
+		t.Errorf("public download with another account's credentials: %d %q", w.Code, w.Body.String())
+	}
+	if w := webDAVRequest(h, http.MethodGet, "/webdav/public/"+webDAVUser+"/alice.txt", "", "", ""); w.Code != http.StatusNotFound {
+		t.Fatalf("alice file leaked through another account public URL: %d", w.Code)
+	}
+	if w := webDAVRequest(h, http.MethodGet, "/webdav/alice.txt", webDAVUser, password, ""); w.Code != http.StatusNotFound {
 		t.Fatalf("default user could read alice's root: %d", w.Code)
 	}
 	if w := webDAVRequest(h, http.MethodOptions, "/webdav/", "alice", "wrong", ""); w.Code != http.StatusUnauthorized {
@@ -332,6 +485,28 @@ func readWebDAVPassword(t *testing.T, a *App) string {
 		t.Fatal(err)
 	}
 	return string(password)
+}
+
+func TestWebDAVUserChangeRollsBackOnConfigError(t *testing.T) {
+	a, h, panelPassword := testPanel(t)
+	cookie, csrf := signIn(t, h, panelPassword)
+	before := a.Config()
+	if _, err := a.db.Exec(`CREATE TRIGGER reject_config BEFORE UPDATE ON panel
+		BEGIN SELECT RAISE(ABORT, 'test failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	first := firstWebDAVUser(a.webdavUsers)
+	body, _ := json.Marshal(map[string]any{"id": first.id, "username": "renamed", "path": first.path})
+	if response := request(h, "/api/webdav/users", string(body), local, csrf, cookie); response.Code != http.StatusInternalServerError {
+		t.Fatalf("unexpected status: %d", response.Code)
+	}
+	var username string
+	if err := a.db.QueryRow("SELECT username FROM panel_webdav_users WHERE id=?", first.id).Scan(&username); err != nil {
+		t.Fatal(err)
+	}
+	if username != before.WebDAVUser || a.Config().WebDAVUser != before.WebDAVUser || a.webdavUsersByName[username] != first || a.webdavUsers[first.id] != first {
+		t.Fatal("account or lookup maps changed after a failed transaction")
+	}
 }
 
 func TestWebDAVUsersSurviveRestart(t *testing.T) {

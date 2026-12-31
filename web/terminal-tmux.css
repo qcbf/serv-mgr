@@ -1,7 +1,7 @@
 #term-tmux[aria-expanded='true'] {
   background: var(--tint);
   color: var(--primary);
-  border-color: #a9bbcf;
+  border-color: var(--control);
 }
 
 .tmux-quick {
@@ -10,7 +10,7 @@
   gap: 8px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
-  background: #f1f4f7;
+  background: var(--raised);
 }
 
 .tmux-quick > .tmux-windows {
@@ -25,8 +25,8 @@
 .tmux-sync {
   padding: 2px 6px;
   border-radius: 4px;
-  background: #f7e8c7;
-  color: #745220;
+  background: var(--warning);
+  color: var(--amber);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -82,7 +82,7 @@
 .tmux-section {
   display: grid;
   gap: 8px;
-  padding: 11px 14px;
+  padding: 8px 10px;
 }
 
 .tmux-section + .tmux-section {
@@ -127,9 +127,9 @@
 }
 
 .tmux-actions button[aria-pressed='true'] {
-  border-color: #a5b9cd;
+  border-color: var(--control);
   background: var(--tint);
-  color: #324f75;
+  color: var(--primary-hover);
 }
 
 .tmux-sessions {
@@ -151,9 +151,9 @@
 
 .tmux-sessions button[aria-pressed='true'],
 .tmux-windows button[aria-pressed='true'] {
-  border-color: #a6bad0;
+  border-color: var(--control);
   background: var(--tint);
-  color: #2b4b71;
+  color: var(--primary-hover);
 }
 
 .tmux-sessions small {
@@ -169,7 +169,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #87919b;
+  background: var(--muted);
 }
 
 .tmux-sessions i.attached {
@@ -227,7 +227,7 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 7px;
-  background: #e0e6eb;
+  background: var(--border);
 }
 
 .tmux-pane-map button {
@@ -239,17 +239,17 @@
   min-height: 0;
   overflow: hidden;
   padding: 0 4px;
-  border-color: #c5d0dc;
+  border-color: var(--control);
   border-radius: 4px;
   gap: 5px;
-  background: #f7f9fb;
+  background: var(--surface);
   font-size: 11px;
 }
 
 .tmux-pane-map button[aria-pressed='true'] {
-  border-color: #6584a7;
-  background: #d7e6f5;
-  color: #243e60;
+  border-color: var(--focus);
+  background: var(--tint);
+  color: var(--primary-hover);
 }
 
 .tmux-pane-info {

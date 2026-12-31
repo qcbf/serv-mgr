@@ -1,17 +1,6 @@
-import { icon, toast, confirmAction } from './ui.js'
-import { uploadSystemFile } from './file-upload.js'
-import {
-  html,
-  action,
-  status,
-  head,
-  card,
-  field,
-  submit,
-  note,
-  selectOptions,
-  copyText,
-} from './system-ui.js'
+import { icon, toast, confirmAction, bytes, options } from './ui.js'
+import { filePath, uploadSystemFile } from './file-upload.js'
+import { html, action, status, head, card, field, submit, note, copyText } from './system-ui.js'
 import { ssh, bindSSH, keyDialog, keyDownload, sshOperation } from './system-ssh.js'
 import { editorTools } from './text-editor.js'
 
@@ -26,16 +15,7 @@ const sections = {
 }
 const page = (p, q = '', n = 1) =>
   '/system/files?' + new URLSearchParams({ path: p, ...(q && { q }), ...(n > 1 && { page: n }) })
-const at = (dir, name) => (dir === '/' ? '' : dir) + '/' + name
 const dirLink = (p, text) => `<a href="${html(page(p))}">${html(text)}</a>`
-const readable = (n) => {
-  let i = 0
-  while (n >= 1024 && i < 5) {
-    n /= 1024
-    i++
-  }
-  return `${Number(n.toFixed(i ? 1 : 0))} ${['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'][i]}`
-}
 const table = (
   cols,
   rows,
@@ -69,7 +49,7 @@ function host(d, query) {
     d.canPassword && d.users.length
       ? `
     <form data-cmd="password" id="password" class="sys-form" method="post">
-      ${field('Linux 账户', `<select name="name">${selectOptions(d.users, query.get('user'))}</select>`)}
+      ${field('Linux 账户', `<select name="name">${options(d.users, query.get('user'))}</select>`)}
       <div class="sys-pair">
       ${field('新密码', '<input type="password" required autocomplete="new-password" name="value" placeholder="输入或随机生成">')}
       ${field('确认新密码', '<input type="password" required autocomplete="new-password" name="repeat" placeholder="再次输入新密码">')}
@@ -86,7 +66,7 @@ function host(d, query) {
       d.timedated
         ? `
     <form data-cmd="timezone" class="sys-inline">
-      ${field('系统时区', `<input name="value" required list="sys-zones" value="${html(d.timezone)}" autocomplete="off"><datalist id="sys-zones">${selectOptions(d.zones)}</datalist>`)}
+      ${field('系统时区', `<input name="value" required list="sys-zones" value="${html(d.timezone)}" autocomplete="off"><datalist id="sys-zones">${options(d.zones)}</datalist>`)}
       ${submit('应用时区')}
     </form>
     <div class="sys-tools">${['Asia/Shanghai', 'UTC', Intl.DateTimeFormat().resolvedOptions().timeZone]
@@ -107,7 +87,7 @@ function host(d, query) {
         : note(`系统时区 ${html(d.timezone || '未知')}。当前环境无法使用 timedatectl。`)
     }`,
   )
-  return `${info}<div class="sys-grid"><div class="stack">${name}${pw}</div>${time}</div>`
+  return `${info}<div class="sys-grid sys-host"><div class="stack">${name}${pw}</div>${time}</div>`
 }
 
 function network(d) {
@@ -131,7 +111,7 @@ function network(d) {
     ${
       d.editable || d.resolved
         ? `<form class="sys-form" data-cmd="${d.editable ? 'dns' : 'resolved'}">
-      ${d.editable ? '' : field('临时覆盖的网卡', `<select name="name" required>${selectOptions(d.interfaces.filter((i) => !i.loopback).map((i) => i.name))}</select>`)}
+      ${d.editable ? '' : field('临时覆盖的网卡', `<select name="name" required>${options(d.interfaces.filter((i) => !i.loopback).map((i) => i.name))}</select>`)}
       ${field('DNS 地址', `<textarea name="value" required rows="4" spellcheck="false" placeholder="每行一个 IPv4 或 IPv6 地址">${d.editable ? html(d.dns.join('\n')) : ''}</textarea>`)}
       <div class="sys-tools">快速填入 ${['阿里云', '腾讯云', 'Cloudflare', 'Google'].map((label, i) => action('dns-preset', label, 'sys-link', `data-i="${i}"`)).join('')}</div>
       <div class="sys-tools">${submit(d.editable ? '保存 DNS' : '应用临时 DNS', true)}<button type="reset">还原输入</button></div>
@@ -169,7 +149,7 @@ function files(d, query) {
   const rows = d.entries.map((e, i) => {
     const dir = e.kind === 'dir',
       file = e.kind === 'file',
-      p = at(d.path, e.name)
+      p = filePath(d.path, e.name)
     const label = dir
       ? dirLink(p, e.name)
       : file && e.size <= 131072
@@ -189,7 +169,7 @@ function files(d, query) {
         ? action('edit', icon('pencil', 14) + (e.protected ? '查看' : '编辑'), 'sys-link', `data-i="${i}"`)
         : ''
     return `<tr><td><div class="sys-entry ${dir ? 'sys-dir' : ''}">${icon(dir ? 'folder' : 'file-text', 16)}${label}</div></td>
-      <td>${dir ? '目录' : file ? readable(e.size) : e.kind === 'link' ? '符号链接' : '特殊文件'}</td>
+      <td>${dir ? '目录' : file ? bytes(e.size) : e.kind === 'link' ? '符号链接' : '特殊文件'}</td>
       <td class="sys-mono" title="${html(e.mode)}">${html(e.perm)}</td><td class="sys-mono">${html(e.owner)}</td>
       <td>${new Date(e.modified * 1000).toLocaleString('zh-CN', { hour12: false })}</td>
       <td><div class="sys-actions">${edit}${download}${del}</div></td></tr>`
@@ -304,16 +284,16 @@ function swap(d) {
   const used = d.devices.reduce((n, v) => n + v.Used, 0)
   const rows = d.devices.map(
     (v) => `<tr><td class="sys-mono">${html(v.Path)}</td><td>${html(v.Type)}</td>
-    <td>${readable(v.Total)}</td><td>${readable(v.Used)}</td><td>${v.Priority}</td></tr>`,
+    <td>${bytes(v.Total)}</td><td>${bytes(v.Used)}</td><td>${v.Priority}</td></tr>`,
   )
   const info = card(
     head('hard-drive', '交换设备', status(total > 0, '已启用', '未启用')),
     `
     ${metrics([
-      ['交换总量', readable(total)],
-      ['已使用', readable(used)],
-      ['可用内存', readable(d.available)],
-      ['根分区可用', readable(d.free)],
+      ['交换总量', bytes(total)],
+      ['已使用', bytes(used)],
+      ['可用内存', bytes(d.available)],
+      ['根分区可用', bytes(d.free)],
     ])}
     ${table(['路径', '类型', '总量', '已使用', '优先级'], rows, '暂无启用的交换设备')}`,
   )
@@ -326,7 +306,7 @@ function swap(d) {
       ${action('disable', '停用 Swap', 'danger')}`
   } else {
     controls = `<form class="sys-tools" data-cmd="${d.exists ? 'enable' : 'create'}">
-      ${d.exists ? `<b>${readable(d.size)}</b>` : `<input aria-label="文件大小（MiB）" name="size" type="number" required min="1" value="512"><span>MiB</span>${[512, 1024, 2048].map((v) => action('swap-size', v === 512 ? '512 MiB' : v / 1024 + ' GiB', 'sys-link', `data-size="${v}"`)).join('')}`}
+      ${d.exists ? `<b>${bytes(d.size)}</b>` : `<input aria-label="文件大小（MiB）" name="size" type="number" required min="1" value="512"><span>MiB</span>${[512, 1024, 2048].map((v) => action('swap-size', v === 512 ? '512 MiB' : v / 1024 + ' GiB', 'sys-link', `data-size="${v}"`)).join('')}`}
       <label class="sys-checkbox"><input type="checkbox" name="persist" ${d.persistent ? 'checked' : ''}>开机自动挂载</label>
       ${submit(d.exists ? '启用' : '创建并启用', true)}${d.exists ? action('remove', '删除文件', 'danger') : ''}
     </form>`
@@ -346,7 +326,7 @@ function fileProperties(dialog, d, cmd, i) {
   dialog.classList.add('sys-small')
   dialog.innerHTML = `<form data-cmd="${cmd}-go" data-i="${i}" class="sys-form">
     ${head(rename ? 'pencil' : 'lock-keyhole', rename ? '重命名' : '修改权限')}
-    ${note(html(at(d.path, file.name)))}
+    ${note(html(filePath(d.path, file.name)))}
     ${rename ? field('新名称', `<input autofocus name="name" required value="${html(file.name)}">`) : field('权限（所有者、用户组、其他人）', `<input name="value" inputmode="numeric" pattern="[0-7]{3}" required value="${html(file.perm)}">`)}
     ${rename ? '' : `<div class="sys-tools">${(file.kind === 'dir' ? ['700 私有', '755 可浏览'] : ['600 私有', '644 可读', '755 可执行']).map((v) => action('perm', v, 'sys-link', `data-mode="${v.slice(0, 3)}"`)).join('')}</div>`}
     <div class="sys-error" role="alert" hidden></div>
@@ -358,7 +338,7 @@ function fileProperties(dialog, d, cmd, i) {
 function editor(dialog, d, mode, file, text) {
   const folder = mode === 'mkdir',
     creating = mode !== 'edit'
-  const title = folder ? '新建目录' : creating ? '新建文件' : at(d.path, file.name)
+  const title = folder ? '新建目录' : creating ? '新建文件' : filePath(d.path, file.name)
   dialog.classList.toggle('sys-small', folder)
   dialog.innerHTML = `<form data-cmd="${folder ? 'mkdir-go' : 'save'}" method="post" class="sys-form">
     ${head(folder ? 'folder' : 'file-text', html(title))}
@@ -530,7 +510,7 @@ function operation(tab, d, el, picked) {
       return result(cmd === 'rename-go' ? '重命名' : '修改权限', '', {
         ...f,
         action: cmd.split('-')[0],
-        path: at(d.path, row.name),
+        path: filePath(d.path, row.name),
         version: row.version,
       })
     case 'remove':
@@ -538,9 +518,9 @@ function operation(tab, d, el, picked) {
       return result(
         row.kind === 'dir' ? '删除目录' : '删除文件',
         row.kind === 'dir'
-          ? `将永久删除 ${at(d.path, row.name)} 及其中的所有内容，此操作无法撤销。`
-          : `将永久删除 ${at(d.path, row.name)}，此操作无法撤销。`,
-        { path: at(d.path, row.name), version: row.version },
+          ? `将永久删除 ${filePath(d.path, row.name)} 及其中的所有内容，此操作无法撤销。`
+          : `将永久删除 ${filePath(d.path, row.name)}，此操作无法撤销。`,
+        { path: filePath(d.path, row.name), version: row.version },
       )
     case 'upload':
     case 'mkdir-go':
@@ -548,12 +528,12 @@ function operation(tab, d, el, picked) {
       const name = picked?.name || el.dataset.file || f.name
       if (!name || name.includes('/') || name === '.' || name === '..')
         throw Error('请输入不包含路径分隔符的名称')
-      const path = at(d.path, name)
+      const path = filePath(d.path, name)
       const mode = el.closest('.sys-page').querySelector('#sys-mode').value
       if (picked) {
         return {
           title: '上传文件',
-          detail: `上传至 ${path}，大小 ${readable(picked.size)}。`,
+          detail: `上传至 ${path}，大小 ${bytes(picked.size)}。`,
           path,
           mode,
           body: picked,
@@ -663,7 +643,7 @@ function bind(page, tab, d, api, refresh) {
           return editor(dialog, d, cmd)
         case 'edit': {
           const file = d.entries[el.dataset.i]
-          const text = await api('/api/system/text?path=' + encodeURIComponent(at(d.path, file.name)))
+          const text = await api('/api/system/text?path=' + encodeURIComponent(filePath(d.path, file.name)))
           return editor(dialog, d, cmd, file, text)
         }
       }

@@ -98,7 +98,7 @@ func directory(r *http.Request) (data, error) {
 			return nil, err
 		}
 		for _, name := range names {
-			if !strings.Contains(strings.ToLower(name), search) {
+			if search != "" && !strings.Contains(strings.ToLower(name), search) {
 				continue
 			}
 			if skip > 0 {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -59,6 +61,16 @@ func TestVersionAdvancesOnlyAfterSuccessfulPackaging(t *testing.T) {
 		v, err := os.ReadFile("VERSION")
 		if err != nil || strings.TrimSpace(string(v)) != want {
 			t.Fatalf("build %d: want %s, got %q: %v", i, want, v, err)
+		}
+	}
+	for _, name := range []string{"serv-mgr", "serv-mgr-linux-amd64.zip"} {
+		data, err := os.ReadFile("dist/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := os.ReadFile("dist/" + name + ".sha256")
+		if err != nil || string(line) != fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name) {
+			t.Errorf("checksum for %s: %q, %v", name, line, err)
 		}
 	}
 }

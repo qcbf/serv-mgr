@@ -1,5 +1,5 @@
-import { icon, toast, confirmAction } from './ui.js'
-import { html, action, status, head, card, field, submit, note, selectOptions } from './system-ui.js'
+import { icon, toast, confirmAction, options } from './ui.js'
+import { html, action, status, head, card, field, submit, note } from './system-ui.js'
 
 const modes = { both: '密码或密钥', key: '仅密钥', password: '仅密码' }
 const roots = { yes: '跟随全局方式', 'prohibit-password': '仅允许密钥', no: '禁止 root 登录' }
@@ -22,11 +22,9 @@ function modeOf(c) {
 }
 
 function choices(name, vals, current) {
-  const opts = Object.entries(vals).map(
-    ([v, text]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${text}</option>`,
-  )
-  if (!current) opts.unshift('<option value="">沿用现有规则</option>')
-  return `<select name="${name}">${opts.join('')}</select>`
+  const opts = Object.entries(vals)
+  if (!current) opts.unshift(['', '沿用现有规则'])
+  return `<select name="${name}">${options(opts, current)}</select>`
 }
 function keyPanel(d) {
   const user = html(d.user)
@@ -43,7 +41,7 @@ function keyPanel(d) {
   )
   return card(
     head('key-round', '授权密钥', tools),
-    `<div class="sys-tools"><label>账户 <select id="ssh-user">${selectOptions(d.users || [], d.user)}</select></label>
+    `<div class="sys-tools"><label>账户 <select id="ssh-user">${options(d.users || [], d.user)}</select></label>
       <a href="/system/host?user=${encodeURIComponent(d.user || '')}#password">修改系统密码</a></div>
       ${
         d.keysError

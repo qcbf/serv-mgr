@@ -1,4 +1,4 @@
-import { $, $$, icon, bytes, toast, confirmAction } from './ui.js'
+import { $, $$, icon, bytes, toast, confirmAction, options } from './ui.js'
 import { action, card, head, html, field, note, status, submit } from './system-ui.js'
 
 const endpoint = '/api/system/cleanup'
@@ -116,7 +116,7 @@ function schedulePanel(d) {
     <form class="sys-form" id="clean-schedule">
     <label class="sys-checkbox"><input name="enabled" type="checkbox" ${s.enabled ? 'checked' : ''}>启用定时清理</label>
     <div class="clean-fields">
-    ${field('执行周期', `<select name="weekday">${periods.map(([i, n]) => `<option value="${i}" ${i === s.weekday ? 'selected' : ''}>${n}</option>`).join('')}</select>`)}
+    ${field('执行周期', `<select name="weekday">${options(periods, s.weekday)}</select>`)}
     ${field('执行时间', `<input type="time" name="time" value="${html(s.time)}" required>`)}
     ${field('保留天数', daysInput(s.days))}
     </div>

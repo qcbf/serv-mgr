@@ -1,5 +1,5 @@
-import { icon, esc, toast, writeClipboardText } from './ui.js'
-export const html = (s) => esc(String(s ?? ''))
+import { icon, toast, writeClipboardText } from './ui.js'
+export { esc as html } from './ui.js'
 export const action = (k, label, cls = '', extra = '') =>
   `<button type="button" data-cmd="${k}" class="${cls}" ${extra}>${label}</button>`
 export const status = (yes, on = '运行中', off = '未启动') =>
@@ -11,11 +11,6 @@ export const field = (title, control) => `<label class="sys-field"><span>${title
 export const submit = (label, primary = false) =>
   `<button type="submit" ${primary ? 'class="primary"' : ''}>${label}</button>`
 export const note = (s) => `<p class="sys-note">${s}</p>`
-export const selectOptions = (items, selected) =>
-  items
-    .map((v) => `<option value="${html(v)}" ${v === selected ? 'selected' : ''}>${html(v)}</option>`)
-    .join('')
-
 export async function copyText(text) {
   if (!text) throw Error('没有可复制的内容')
   await writeClipboardText(text)

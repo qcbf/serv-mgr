@@ -15,7 +15,7 @@ export function render(root, api, session) {
     <hr>
     <div><h3>外观与回滚</h3><p>仅保存在当前浏览器。保存后已打开的终端会同步更新外观。</p></div>
     <div class="formgrid">
-      <label>配色<select name="theme"><option value="night">石墨灰</option><option value="black">黑色</option><option value="light">浅色</option></select></label>
+      <label>配色<select name="theme"><option value="paper">青竹宣纸</option><option value="night">石墨灰</option><option value="black">黑色</option><option value="light">浅色</option></select></label>
       <label>字号（像素）<input type="number" min="1" name="font" value="${p.font}" required></label>
       <label>光标<select name="blink"><option value="">常亮</option><option value="1">闪烁</option></select></label>
       <label>回滚行数<input type="number" min="0" name="scrollback" value="${p.scrollback}" required></label>

@@ -40,7 +40,9 @@ try {
   assert.equal(await page.locator('.plot svg').count(), 3)
   await page.locator('.expand-trend').first().click()
   assert.equal(await page.inputValue('#chart-type'), 'network')
-  await page.click('button[data-chart="cpu"]')
+  const metric = await page.locator('button[data-chart="cpu"]').elementHandle()
+  await metric.click()
+  assert(await metric.evaluate((el) => el.isConnected && el.getAttribute('aria-pressed') === 'true'))
   assert.equal(await page.inputValue('#chart-type'), 'cpu')
   const status = await (await ctx.request.get('/api/monitor/now')).json()
   assert(status.supported && status.mem.total > 0 && status.host)
@@ -59,10 +61,14 @@ try {
       () => document.querySelector('#memory').getBoundingClientRect().bottom <= innerHeight,
     ),
   )
+  await page.setViewportSize({ width: 1152, height: 768 })
+  assert(await page.locator('#memory').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight))
+  await page.setViewportSize({ width: 1366, height: 768 })
   const stamp = await page.locator('#update').innerText()
   await page.waitForFunction((t) => document.querySelector('#update').innerText !== t, stamp, {
     timeout: 16000,
   })
+  assert(await metric.evaluate((el) => el.isConnected))
   await page.selectOption('#range', 'custom')
   await page.locator('dialog .primary').click()
   await page.waitForSelector('#edit-period:visible')
@@ -118,6 +124,7 @@ try {
   await other.screenshot({ path: path + 'terminal.png', fullPage: true })
   await checkTmux(other)
   await other.setViewportSize({ width: 375, height: 812 })
+  assert(await other.locator('.term-tools').evaluate((el) => el.clientHeight <= 36))
   await other.click('#term-draft')
   assert(await other.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await other.screenshot({ path: path + 'terminal-mobile.png' })
@@ -135,10 +142,14 @@ try {
     'system/cleanup',
     'docker/containers',
     'docker/images',
+    'docker/networks',
+    'docker/volumes',
     'sites/list',
+    'sites/logs',
     'sites/certificates',
     'terminal/settings',
     'settings/general',
+    'settings/webdav',
     'settings/daemon',
     'settings/monitor',
     'settings/security',
@@ -154,12 +165,13 @@ try {
     const content = await page.locator('main').innerText()
     assert(content.length > 5, key)
     if (key.startsWith('docker')) assert.match(content, /Docker/)
-    if (key.startsWith('sites')) assert.match(content, key === 'sites/list' ? /Nginx/ : /证书/)
+    if (key.startsWith('sites')) assert.match(content, key === 'sites/certificates' ? /证书/ : /Nginx|日志/)
     if (key === 'terminal/settings') {
       assert.equal(await page.locator('nav a[href="/terminal/settings"]').count(), 1)
       assert.equal(await page.locator('nav a[href="/terminal/preferences"]').count(), 0)
       assert.equal(await page.locator('[name=terminalLimit]').getAttribute('max'), null)
       assert.equal(await page.locator('[name=idleMinutes]').getAttribute('max'), null)
+      assert.equal(await page.inputValue('[name=theme]'), 'paper')
       await page.selectOption('[name=theme]', 'light')
       await page.fill('[name=font]', '18')
       await page.click('main button.primary')
@@ -177,6 +189,17 @@ try {
         await page.goto(alias)
         assert.equal(new URL(page.url()).pathname, '/terminal/settings')
       }
+    }
+    if (key === 'settings/webdav') {
+      const username = page.locator('[data-webdav-user] [name=username]').first()
+      await username.fill('draft')
+      await page.click('[data-add]')
+      await page.setViewportSize({ width: 360, height: 800 })
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      await page.click('[data-cancel]')
+      assert.equal(await username.inputValue(), 'draft')
+      assert(await page.isEnabled('[data-add]'))
+      await page.setViewportSize({ width: 1366, height: 800 })
     }
     if (key === 'settings/daemon') {
       assert.match(await page.locator('.daemon-page').innerText(), /serv-mgr\.service/)
@@ -234,6 +257,7 @@ try {
       await page.locator('[data-client]').filter({ hasText: '当前来源' }).waitFor()
       await shot('settings-general')
       await page.selectOption('#bind-mode', '127.0.0.1')
+      await shot('settings-loopback')
       assert.equal(await page.inputValue('input[name=bind]'), '127.0.0.1')
       assert.match(await page.innerText('#bind-hint'), /Nginx/)
       await page.selectOption('#bind-mode', '0.0.0.0')
@@ -640,6 +664,8 @@ async function checkSiteEditor(page) {
     }
     if (section === 'action') {
       sent = req.postDataJSON()
+      if (sent.op === 'test-upstream')
+        return route.fulfill({ json: { ok: true, reachable: true, status: 200 } })
       if (sent.op === 'preview-global')
         return route.fulfill({
           json: { fields: { gzip: 'off' }, content: sent.directives ? 'http { gzip on; }\n' : sent.content },
@@ -683,6 +709,11 @@ async function checkSiteEditor(page) {
     await row.locator('[name=path]').fill('/assets/')
     await row.locator('[name=upstream]').fill('9100/public')
     assert.match(await row.innerText(), /\/assets\/users → http:\/\/127.0.0.1:9100\/public\/users/)
+    await row.getByRole('button', { name: '测试连接' }).click()
+    await row.getByRole('status').filter({ hasText: '连接成功' }).waitFor()
+    assert.equal(sent.op, 'test-upstream')
+    assert.equal(sent.path, '/assets/')
+    assert.equal(sent.target, 'http://127.0.0.1:9100/public')
     await page.getByRole('button', { name: '预览配置' }).click()
     await page.locator('.svc-log').waitFor()
     assert.equal(sent.op, 'preview')

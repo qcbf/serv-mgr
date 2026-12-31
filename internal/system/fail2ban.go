@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"serv-mgr/internal/hostcmd"
 )
 
 type jailPolicy struct {
@@ -47,7 +49,7 @@ func livePolicy(ctx context.Context, name string) (jailPolicy, error) {
 		key string
 		dst *int
 	}{{"maxretry", &p.MaxRetry}, {"findtime", &p.FindTime}, {"bantime", &p.BanTime}} {
-		out, err := command(ctx, 6*time.Second, "fail2ban-client", "get", name, item.key)
+		out, err := hostcmd.Output(ctx, 6*time.Second, "fail2ban-client", "get", name, item.key)
 		if err != nil {
 			return p, err
 		}
@@ -128,7 +130,7 @@ func changeJail(ctx context.Context, c change) error {
 	if !jailPattern.MatchString(c.Name) || strings.EqualFold(c.Name, "DEFAULT") || strings.EqualFold(c.Name, "INCLUDES") {
 		return errAction
 	}
-	out, err := command(ctx, 6*time.Second, "fail2ban-client", "status")
+	out, err := hostcmd.Output(ctx, 6*time.Second, "fail2ban-client", "status")
 	if err != nil {
 		return err
 	}

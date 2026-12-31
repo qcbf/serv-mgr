@@ -107,7 +107,7 @@ async function boot() {
        `<a href="/${key}/${Object.keys(sub)[0]}"${active(key === section)}>${icon(i, 16)}${name}</a>`,
    )
    .join('')}</nav>
- <div class="account">${session.initial && tab !== 'security' ? '<a href="/settings/security" class="initial-alert">修改初始密码</a>' : ''}<span title="${esc(session.hostname)}">${esc(session.hostname)}</span>
+ <div class="account">${session.initial && tab !== 'security' ? '<a href="/settings/security" class="initial-alert">' + icon('shield', 14) + '修改初始密码</a>' : ''}<span title="${esc(session.hostname)}">${esc(session.hostname)}</span>
  <button id="logout" class="bare" aria-label="退出登录" title="退出登录">${icon('log-out')}</button></div></div></div>
  <div class="sub"><nav class="wrap" aria-label="子菜单">${Object.entries(menus[section][2])
    .map(([key, name]) => `<a href="/${section}/${key}"${active(key === tab)}>${name}</a>`)
@@ -132,6 +132,8 @@ async function boot() {
   }
   if (section === 'system') return (await import('./system.js')).renderSystem(root, tab, api)
   if (section === 'settings') return (await import('./settings.js')).render(root, tab, api, session, menus)
+  if (section === 'sites' && tab === 'certificates')
+    return (await import('./certificates.js')).renderCertificates(root, api)
   return (await import('./services.js')).renderServices(root, section, tab, api)
 }
 window.addEventListener('pageshow', (e) => {

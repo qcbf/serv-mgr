@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 )
 
@@ -446,7 +447,7 @@ func dockerAction(w http.ResponseWriter, r *http.Request) {
 	case "install":
 		finish(w, install(r.Context(), "docker.io", "docker.service"))
 	case "start-engine":
-		finish(w, command(r.Context(), time.Minute, "systemctl", "start", "docker.service"))
+		finish(w, hostcmd.Check(r.Context(), time.Minute, "systemctl", "start", "docker.service"))
 	default:
 		timeout := 45 * time.Second
 		if a.Op == "pull" || a.Op == "create" && a.PullMissing {

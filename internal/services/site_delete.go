@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"serv-mgr/internal/httpx"
+	"serv-mgr/internal/hostcmd"
 )
 
 const deletionSuffix = ".deleting"
@@ -46,7 +46,7 @@ func (m *certificateManager) deleteSite(ctx context.Context, a siteInput) ([]str
 		if err != nil {
 			return err
 		}
-		return command(ctx, 15*time.Second, "nginx", "-s", "reload")
+		return hostcmd.Check(ctx, 15*time.Second, "nginx", "-s", "reload")
 	}
 	if deleting {
 		if err := apply(); err != nil {
@@ -258,7 +258,7 @@ func purgeSiteCertbot(ctx context.Context, domain string, refs []nginxFileRefere
 		return true, nil
 	}
 	if _, err := os.Lstat(renewal); err == nil && installed("certbot") {
-		if err := command(ctx, time.Minute, "certbot", "delete", "--non-interactive", "--cert-name", name); err != nil {
+		if err := hostcmd.Check(ctx, time.Minute, "certbot", "delete", "--non-interactive", "--cert-name", name); err != nil {
 			return false, err
 		}
 	} else if err != nil && !os.IsNotExist(err) {
@@ -296,12 +296,12 @@ func nginxUsesPath(refs []nginxFileReference, name string, directory bool) bool 
 }
 
 func nginxFileReferences(ctx context.Context) ([]nginxFileReference, error) {
-	dump, err := httpx.Run(ctx, 15*time.Second, "nginx", "-T")
+	dump, err := hostcmd.Run(ctx, 15*time.Second, "nginx", "-T")
 	start := strings.Index(dump, "# configuration file ")
 	if err != nil || start < 0 || len(dump) >= 512<<10 {
 		return nil, errors.New("无法核对剩余 Nginx 配置，请检查配置后重试")
 	}
-	version, err := httpx.Run(ctx, 5*time.Second, "nginx", "-V")
+	version, err := hostcmd.Run(ctx, 5*time.Second, "nginx", "-V")
 	if err != nil {
 		return nil, err
 	}

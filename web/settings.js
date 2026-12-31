@@ -1,4 +1,4 @@
-import { esc, icon, $, $$, toast, confirmAction } from './ui.js'
+import { esc, icon, $, options, toast, confirmAction } from './ui.js'
 const header = (ico, title, desc) => `<div><h2>${icon(ico)}${title}</h2><p>${desc}</p></div>`
 const field = (name, label, value, attr, hint = '') =>
   `<label>${label}<input name="${name}" value="${esc(value)}" required ${attr}>${hint ? `<small>${hint}</small>` : ''}</label>`
@@ -11,147 +11,13 @@ const number = (cfg, key, label, min, max, hint = '') =>
     hint,
   )
 const select = (key, label, val, opts) =>
-  `<label>${label}<select name="${key}">${Object.entries(opts)
-    .map(([v, n]) => `<option value="${esc(v)}" ${v === String(val) ? 'selected' : ''}>${esc(n)}</option>`)
-    .join('')}</select></label>`
+  `<label>${label}<select name="${key}">${options(Object.entries(opts), String(val))}</select></label>`
 const grid = (fields) => `<div class="formgrid">${fields.join('')}</div>`
-
-async function renderWebDAV(root, api) {
-  let info = await api('/api/webdav')
-  if (!Array.isArray(info.users) || !info.users.length) {
-    info.users = [
-      {
-        id: 0,
-        username: info.username || '',
-        path: info.path || '',
-        passwordSet: Boolean(info.passwordSet),
-      },
-    ]
-  }
-  const render = () => {
-    const users = info.users
-      .map(
-        (user, index) => `<div class="card stack" data-webdav-user="${user.id}">
-          <div class="between"><h3>${icon('user-round', 16)}账户 ${index + 1}</h3>${user.id ? `<button type="button" class="danger" data-delete>${icon('trash-2', 16)}删除</button>` : ''}</div>
-          <div class="formgrid">
-            <label>账号<input name="username" value="${esc(user.username)}" required maxlength="128"></label>
-            <label>共享目录<input name="path" value="${esc(user.path)}" required></label>
-            <label>密码<input name="password" type="password" autocomplete="new-password" placeholder="${user.passwordSet ? '••••••••' : ''}"><small>${user.passwordSet ? '留空会沿用当前密码。' : '新增账户时必须填写密码。'}</small></label>
-          </div>
-          <div class="row actions"><button class="primary" type="button" data-save>${icon('save', 16)}保存账户</button><span class="muted" role="status"></span></div>
-        </div>`,
-      )
-      .join('')
-    root.innerHTML = `<div class="stack">
-      <form class="card stack settings-card" data-webdav-global>
-        <div><h2>${icon('folder')}WebDAV 文件挂载</h2>
-          <p>可以为不同账户设置独立密码和共享目录。WebDAV 密码与面板登录密码相互独立。</p>
-        </div>
-        <hr>
-        <label class="check"><input type="checkbox" name="enabled" ${info.enabled ? 'checked' : ''}>启用 WebDAV</label>
-        <div class="formgrid">
-          <label>WebDAV 监听地址<input name="listen" value="${esc(info.listen)}" required placeholder="127.0.0.1:1111/webdav"><small>填写后端完整本地地址，默认绑定 127.0.0.1。修改后需要重启 ServMgr。</small></label>
-        </div>
-        <div class="row actions"><button class="primary" type="submit">${icon('save', 16)}保存 WebDAV 设置</button><span class="muted" role="status"></span></div>
-        <p>所有账户都使用 <code>${esc(info.url || '/webdav/')}</code> 挂载地址。每个账户只能看到自己配置的目录。程序会在目录不存在时创建，支持浏览、下载、上传、新建目录、重命名、删除和文件锁。</p>
-        ${info.passwordFile ? `<div class="notice">首个账户的随机密码保存在 <code>${esc(info.passwordFile)}</code>。建议登录后为该账户设置自己的密码。</div>` : ''}
-        <div class="notice"><b>挂载提示</b><br>后端监听地址用于 Nginx 转发。公网挂载地址由你的 Nginx 域名决定，例如 <code>https://dav.example.com/webdav/</code>。请优先使用 HTTPS 地址。Windows 选择“此电脑 → 添加一个网络位置”，macOS 选择 Finder“前往 → 连接服务器”，填写公网挂载地址和对应账户的 WebDAV 密码。通过反向代理时，请保留 WebDAV 方法和请求体转发。</div>
-      </form>
-      <div class="between"><h2>${icon('user-round')}WebDAV 账户</h2><button type="button" data-add>${icon('plus', 16)}新增账户</button></div>
-      <div class="stack" data-webdav-users>${users}</div>
-    </div>`
-    const form = $('[data-webdav-global]', root)
-    form.onsubmit = async (event) => {
-      event.preventDefault()
-      const button = $('button.primary', form)
-      const state = $('[role=status]', form)
-      const listen = form.elements.listen.value.trim()
-      const enabled = form.elements.enabled.checked
-      if (
-        (listen !== info.listen || enabled !== info.enabled) &&
-        !(await confirmAction('更改 WebDAV 服务', '监听地址或启用状态发生变化，是否继续？', '确认保存'))
-      )
-        return
-      button.disabled = true
-      state.textContent = ''
-      try {
-        info = await api('/api/webdav', { enabled, listen })
-        toast('WebDAV 设置已保存')
-        render()
-      } catch (err) {
-        toast(err.message, 'error')
-      } finally {
-        button.disabled = false
-      }
-    }
-    $('[data-add]', root).onclick = () => {
-      if (info.users.some((user) => !user.id)) return
-      info.users.push({ id: 0, username: '', path: '', passwordSet: false })
-      render()
-      $('[data-webdav-user="0"] input[name="username"]', root)?.focus()
-    }
-    $$('[data-webdav-user]', root).forEach((card) => {
-      const id = Number(card.dataset.webdavUser)
-      $('[data-save]', card).onclick = async () => {
-        const button = $('[data-save]', card)
-        const state = $('[role=status]', card)
-        button.disabled = true
-        state.textContent = ''
-        try {
-          info = await api('/api/webdav/users', {
-            id,
-            username: $('input[name="username"]', card).value.trim(),
-            path: $('input[name="path"]', card).value.trim(),
-            password: $('input[name="password"]', card).value,
-          })
-          toast(id ? 'WebDAV 账户已保存' : 'WebDAV 账户已新增')
-          render()
-        } catch (err) {
-          toast(err.message, 'error')
-        } finally {
-          button.disabled = false
-        }
-      }
-      $('[data-delete]', card)?.addEventListener('click', async () => {
-        const username = $('input[name="username"]', card).value.trim()
-        if (
-          !(await confirmAction(
-            '删除 WebDAV 账户',
-            `账户 ${username || id} 将无法继续挂载，是否删除？`,
-            '确认删除',
-          ))
-        )
-          return
-        const button = $('[data-delete]', card)
-        button.disabled = true
-        try {
-          try {
-            info = await api('/api/webdav/users', { action: 'delete', id })
-          } catch (err) {
-            if (err.status !== 409) throw err
-            const removePath = await confirmAction(
-              '删除共享目录',
-              `账户 ${username || id} 的共享目录中还有内容，是否同时删除目录及其中的所有文件？选择保留会删除账户并保留目录。`,
-              '删除目录',
-            )
-            info = await api('/api/webdav/users', { action: 'delete', id, deletePath: removePath })
-          }
-          toast(info.pathRemoved ? 'WebDAV 账户和共享目录已删除' : 'WebDAV 账户已删除，共享目录已保留')
-          render()
-        } catch (err) {
-          toast(err.message, 'error')
-          button.disabled = false
-        }
-      })
-    })
-  }
-  render()
-}
 
 export async function render(root, tab, api, session, menus) {
   if (tab === 'daemon') return (await import('./daemon.js')).renderDaemon(root, api)
   if (tab === 'update') return (await import('./daemon.js')).renderUpdate(root, api)
-  if (tab === 'webdav') return renderWebDAV(root, api)
+  if (tab === 'webdav') return (await import('./webdav.js')).render(root, api)
   let cfg = session.config,
     body = ''
   if (tab === 'general') {
@@ -161,12 +27,13 @@ export async function render(root, tab, api, session, menus) {
       ),
     )
     body =
+      '<section class="stack">' +
       header('settings', '面板设置', '更改名称和默认访问页面后，刷新页面即可看到效果。') +
       grid([field('name', '面板显示名称', cfg.name, ''), select('home', '默认访问页面', cfg.home, homes)]) +
-      '<hr>' +
+      '</section><section class="stack">' +
       header('user-round', '登录与会话', '填 0 表示不限。修改有效期后，当前会话会立即更新。') +
       grid([number(cfg, 'hours', '登录有效期（小时）', 0), number(cfg, 'sessionLimit', '同时登录数', 0)]) +
-      '<hr>' +
+      '</section><hr>' +
       header(
         'shield',
         '面板登录防护',
@@ -233,7 +100,7 @@ export async function render(root, tab, api, session, menus) {
         number(m, 'quotaGiB', '月流量额度（GiB）', 0, null, '0 表示不限制。'),
       ])
   }
-  root.innerHTML = `<form class="card stack settings-card">
+  root.innerHTML = `<form class="card stack settings-card ${tab === 'general' ? 'general-settings' : ''}">
  ${body}<hr><div class="row actions"><button class="primary">${icon('save', 16)} 保存设置</button><span class="muted" role="status"></span></div></form>`
   const form = $('form', root)
   async function bans() {

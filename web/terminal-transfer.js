@@ -1,7 +1,6 @@
 import { $, $$, bytes, esc, icon, modal, toast } from './ui.js'
-import { uploadSystemFile } from './file-upload.js'
+import { filePath, uploadSystemFile } from './file-upload.js'
 
-const filePath = (directory, name) => (directory === '/' ? '' : directory) + '/' + name
 const directoryLabel = (directory) =>
   `<p class="term-transfer-path muted">当前目录 <code>${esc(directory)}</code></p>`
 

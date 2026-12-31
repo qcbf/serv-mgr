@@ -6,15 +6,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 )
 
@@ -70,34 +69,14 @@ func canInstall() bool {
 	return linux && err == nil && installed("apt-get") && installed("systemctl")
 }
 
-func command(ctx context.Context, timeout time.Duration, name string, args ...string) error {
-	out, err := httpx.Run(ctx, timeout, name, args...)
-	if err == nil {
-		return nil
-	}
-	if len(out) > 1600 {
-		out = out[len(out)-1600:]
-	}
-	return fmt.Errorf("%s 执行失败 (%w)\n%s", name, err, strings.TrimSpace(out))
-}
-
-var installing sync.Mutex
-
 func install(ctx context.Context, pkg, unit string) error {
 	if !canInstall() {
 		return errors.New("请在使用 systemd 的 Debian 或 Ubuntu 上安装，其他发行版需自行安装")
 	}
-	if !installing.TryLock() {
-		return errors.New("正在安装其他软件包，请稍后再试")
+	if err := hostcmd.Install(ctx, "install", "-y", "--no-remove", "-o", "Dpkg::Options::=--force-confold", pkg); err != nil {
+		return err
 	}
-	defer installing.Unlock()
-	// Only call with hardcoded package and service names. No shell or remote scripts.
-	for _, args := range [][]string{{"update"}, {"install", "-y", "--no-remove", "-o", "Dpkg::Options::=--force-confold", pkg}} {
-		if err := command(ctx, 5*time.Minute, "env", append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get"}, args...)...); err != nil {
-			return err
-		}
-	}
-	return command(ctx, time.Minute, "systemctl", "enable", "--now", unit)
+	return hostcmd.Check(ctx, time.Minute, "systemctl", "enable", "--now", unit)
 }
 
 func finish(w http.ResponseWriter, err error) {

@@ -1,5 +1,5 @@
-import { icon, esc, $, $$, bytes, toast, modal } from './ui.js'
-import { graph, charts, smallChart, palette } from './chart.js'
+import { icon, esc, $, $$, bytes, options, toast, modal } from './ui.js'
+import { graph, charts, smallChart, palette, chartValue } from './chart.js'
 import { unzipSync } from 'fflate'
 
 async function readHistory(res) {
@@ -30,8 +30,8 @@ const segmented = (id, options, key) =>
   `<div class="segment" id="${id}">${Object.entries(options)
     .map(([v, label]) => `<button data-key="${v}" aria-pressed="${v === key}">${label}</button>`)
     .join('')}</div>`
-function toggle(id, key) {
-  for (const b of $$('#' + id + ' button')) b.setAttribute('aria-pressed', b.dataset.key === key)
+function toggle(selector, property, key) {
+  for (const b of $$(selector)) b.setAttribute('aria-pressed', b.dataset[property] === key)
 }
 const rankings = { cpu: 'CPU', memory: '内存', io: 'I/O' }
 const ranges = {
@@ -50,41 +50,40 @@ const kpis = [
   ['io', '磁盘 I/O', 'activity', palette.read],
   ['disk', '磁盘使用率', 'hard-drive', palette.disk],
 ]
-function tiles(s, points) {
-  const c = s.current,
-    m = s.mem,
-    d = s.storage
+function tiles() {
+  return kpis
+    .map(
+      ([
+        key,
+        label,
+        i,
+        color,
+      ]) => `<button class="metric" style="--accent:${color}" data-chart="${key}" title="查看${label}趋势">
+  <span class="row"><span class="badge-icon">${icon(i, 14)}</span>${label}</span>
+  <span class="metric-value"></span><span class="metric-note"></span><span class="metric-spark"></span></button>`,
+    )
+    .join('')
+}
+function updateTiles(s, points) {
+  const { current: c, mem: m, storage: d } = s
+  const speed = (value) => (bytes(value) + '/s').split(' ')
   const vals = {
     load: [fmt(c.load, 2), '', '5m ' + fmt(c.load5 || 0, 2) + '　15m ' + fmt(c.load15 || 0, 2)],
     cpu: [fmt(c.cpu), '%', s.cores + ' 核心 · ' + s.processes + ' 进程'],
     memory: [fmt(c.memory), '%', bytes(m.total - m.available) + ' / ' + bytes(m.total)],
-    network: [
-      ...bytes(c.rx)
-        .split(' ')
-        .map((v, i) => (i ? v + '/s' : v)),
-      icon('arrow-up', 12) + ' ' + bytes(c.tx) + '/s 上行',
-    ],
-    io: [
-      ...bytes(c.read)
-        .split(' ')
-        .map((v, i) => (i ? v + '/s' : v)),
-      '写入 ' + bytes(c.write) + '/s',
-    ],
+    network: [...speed(c.rx), icon('arrow-up', 12) + ' ' + bytes(c.tx) + '/s 上行'],
+    io: [...speed(c.read), '写入 ' + bytes(c.write) + '/s'],
     disk: [fmt(c.disk), '%', bytes(d.used) + ' / ' + bytes(d.total)],
   }
-  return kpis
-    .map(([key, label, i, color]) => {
-      const [num, unit, hint] = vals[key]
-      const series = points
-        .slice(-48)
-        .map((p) => (key === 'io' ? p.read + p.write : p[key === 'network' ? 'rx' : key]))
-      return `<button class="metric" style="--accent:${color}" data-chart="${key}" title="查看${label}趋势">
-  <span class="row"><span class="badge-icon">${icon(i, 14)}</span>${label}</span>
-  <span class="metric-value">${s.supported ? (key === 'network' ? icon('arrow-down', 15) : key === 'io' ? '<small>读</small>' : '') + num : '—'}<small>${s.supported ? unit : ''}</small></span>
-  <span class="metric-note">${s.supported ? hint : '未采集'}</span>
-  ${smallChart(series, key, color)}</button>`
-    })
-    .join('')
+  for (const [key, , , color] of kpis) {
+    const tile = $('#metrics [data-chart="' + key + '"]')
+    const [num, unit, hint] = vals[key]
+    const prefix = key === 'network' ? icon('arrow-down', 15) : key === 'io' ? '<small>读</small>' : ''
+    $('.metric-value', tile).innerHTML = s.supported ? `${prefix}${num}<small>${unit}</small>` : '—'
+    $('.metric-note', tile).innerHTML = s.supported ? hint : '未采集'
+    const series = points.map((p) => (key === 'io' ? p.read + p.write : p[key === 'network' ? 'rx' : key]))
+    $('.metric-spark', tile).innerHTML = smallChart(series, key, color)
+  }
 }
 
 function trafficView(t, more) {
@@ -138,8 +137,10 @@ function extra(s, tab, cfg) {
     $('#more').innerHTML =
       `<h2>OOM 事件记录</h2><p class="muted">根据内核 oom_kill 计数器变动记录，最多展示最近 20 条。</p>
   ${s.oom?.length ? `<table><thead><tr><th>采集时间</th><th>次数</th></tr></thead><tbody>${s.oom.map((e) => `<tr><td>${long(e.ts)}</td><td>${e.count}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">暂未记录到 OOM 事件</div>'}`
-    $('#memory').innerHTML +=
-      `<p class="muted footnote">物理内存 ${bytes(s.mem.total)}　Swap 总量 ${bytes(s.mem.swapTotal)}。PSI 表示最近 10 秒内至少有一个任务等待资源的时间占比。内核未提供该指标时显示为 —。</p>`
+    $('#memory').insertAdjacentHTML(
+      'beforeend',
+      `<p class="muted footnote">物理内存 ${bytes(s.mem.total)}　Swap 总量 ${bytes(s.mem.swapTotal)}。PSI 表示最近 10 秒内至少有一个任务等待资源的时间占比。内核未提供该指标时显示为 —。</p>`,
+    )
   }
 }
 
@@ -181,22 +182,17 @@ export async function render(root, tab, api) {
   root.innerHTML = `<div class="stack dash">
  <div class="between hostline"><div class="host"></div><div class="row controls">
  <span id="update" class="muted"></span><button id="refresh" title="立即刷新" aria-label="立即刷新">${icon('refresh-cw', 15)}</button>
- <a href="/terminal/shell" target="_blank" class="btn primary" rel="noopener">${icon('terminal', 16)} 打开终端</a>
+ <a href="/terminal/shell" target="_blank" class="btn primary" rel="noopener" aria-label="打开终端">${icon('terminal', 16)} <span>打开终端</span></a>
  </div></div>
  <div id="warnings" class="notice" hidden></div>
- ${status ? '<div id="metrics" class="card"></div>' : ''}
+ ${status ? `<div id="metrics" class="card">${tiles()}</div>` : ''}
  <div class="dash-main">
  <section class="card pad chart-card">
- <div class="between chart-heading"><div class="row"><h2>资源趋势</h2><span class="tip muted">${icon('mouse-pointer-click', 14)} 点击曲线回溯进程</span></div><div class="row"><select id="chart-type" aria-label="指标">${Object.entries(
-   charts,
- )
-   .map(([k, v]) => `<option value="${k}">${v.title}</option>`)
-   .join('')}</select>
- <label class="period">${icon('calendar-days', 15)}<select id="range" aria-label="统计时间范围">${Object.entries(
-   ranges,
- )
-   .map(([v, n]) => `<option value="${v}" ${+v === span ? 'selected' : ''}>${n}</option>`)
-   .join('')}</select></label></div></div>
+ <div class="between chart-heading"><div class="row"><h2>资源趋势</h2><span class="tip muted">${icon('mouse-pointer-click', 14)} 点击曲线回溯进程</span></div><div class="row"><select id="chart-type" aria-label="指标">${options(
+   Object.entries(charts).map(([k, v]) => [k, v.title]),
+   key,
+ )}</select>
+ <label class="period">${icon('calendar-days', 15)}<select id="range" aria-label="统计时间范围">${options(Object.entries(ranges), String(span))}</select></label></div></div>
  <div class="between legends"><div id="legend" class="row"></div><div class="row"><span id="resolution"></span><button id="edit-period" hidden class="bare" title="修改统计时间" aria-label="修改统计时间">${icon('pencil', 14)}</button></div></div>
  <div id="graph" class="plot" tabindex="0" role="group" aria-label="历史曲线，方向键选择时间，回车查看进程"></div>
  
@@ -225,7 +221,7 @@ export async function render(root, tab, api) {
   function display() {
     $('.host').innerHTML =
       `<div class="row"><h1>${esc(s.host || '服务器状态')}</h1><span class="state"><span class="live-dot"></span>已连接</span></div>
-  <div class="muted">${esc(s.os)} <span class="kernel">·　${esc(s.kernel)}</span>　·　已运行 ${uptime(s.uptime)}</div>`
+  <div class="muted">${esc(s.os)} <span class="kernel">· ${esc(s.kernel)}</span> · 已运行 ${uptime(s.uptime)}</div>`
     $('#update').textContent = (s.current.ts ? time(s.current.ts) + ' 更新　' : '') + '5 秒刷新'
     const warn = !s.supported
       ? '当前系统未提供 Linux 监控数据。'
@@ -234,11 +230,11 @@ export async function render(root, tab, api) {
         : ''
     $('#warnings').textContent = warn
     $('#warnings').hidden = !warn
-    topView(s, rank, pin)
+    if (status) updateTiles(s, live)
+    if (!pin) topView(s, rank, null)
     if ($('#traffic')) $('#traffic').innerHTML = trafficView(s.traffic, !status)
     if ($('#memory')) $('#memory').innerHTML = memoryView(s, !status)
     extra(s, tab, cfg)
-    draw()
   }
   const mini = $$('.trend-mini', root)
   for (const tile of mini)
@@ -247,12 +243,11 @@ export async function render(root, tab, api) {
       if (innerWidth < 981) chart.scrollIntoView({ block: 'center' })
     }
   function legend(pts, type) {
-    const opt = charts[type]
-    return opt.series
+    return charts[type].series
       .map(([k, name, color]) => {
         if (!pts.length) return indicator(name, color)
-        const peak = Math.max(...pts.map((p) => p[k]))
-        const value = opt.speed ? bytes(peak) + '/s' : Number(peak.toFixed(2)) + (opt.percent ? '%' : '')
+        const peak = pts.reduce((max, p) => Math.max(max, p[k]), 0)
+        const value = chartValue(charts[type], peak)
         return `<span>${indicator(name, color)} <b>${value}</b></span>`
       })
       .join('')
@@ -260,15 +255,9 @@ export async function render(root, tab, api) {
   function draw() {
     const pts = h.points
     const res = h.step < 60 ? h.step + ' 秒' : h.step % 3600 ? h.step / 60 + ' 分钟' : h.step / 3600 + ' 小时'
-    if (status) {
-      const metrics = $('#metrics')
-      const focus = metrics.contains(document.activeElement) ? document.activeElement.dataset.chart : null
-      metrics.innerHTML = tiles(s, live)
-      if (focus) $(`[data-chart="${focus}"]`).focus({ preventScroll: true })
-    }
     $('#chart-type').value = key
     $('#legend').innerHTML = '<span>峰值</span>' + legend(pts, key)
-    for (const el of $$('#metrics .metric')) el.setAttribute('aria-pressed', String(el.dataset.chart === key))
+    toggle('#metrics .metric', 'chart', key)
     const others = ['network', 'io', 'cpu'].filter((k) => k !== key)
     mini.forEach((tile, i) => {
       const type = others[i]
@@ -285,18 +274,18 @@ export async function render(root, tab, api) {
     graph(chart, pts, key, h.step, pick, pin?.point)
   }
   async function pick(point, metric = key) {
-    if (metric === 'cpu' || metric === 'memory') rank = metric
-    if (metric === 'io') rank = 'io'
+    const nextRank = Object.hasOwn(rankings, metric) ? metric : rank
     const at =
       metric === 'load' || metric === 'network' || metric === 'disk'
         ? point.ts
-        : point[rank + 'At'] || point.ts
+        : point[nextRank + 'At'] || point.ts
     const id = ++pickID
     try {
       const snap = await api('/api/monitor/top?at=' + at)
       if (id !== pickID) return
+      rank = nextRank
       pin = { snap, point, at }
-      toggle('ranking', rank)
+      toggle('#ranking button', 'key', rank)
       topView(s, rank, pin)
       draw()
       if (innerWidth < 960) $('.top-card').scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -312,9 +301,9 @@ export async function render(root, tab, api) {
   }
   function choose(type) {
     key = type
-    if (type === 'cpu' || type === 'memory' || type === 'io') {
+    if (Object.hasOwn(rankings, type)) {
       rank = type
-      toggle('ranking', rank)
+      toggle('#ranking button', 'key', rank)
     }
     reset()
   }
@@ -327,8 +316,9 @@ export async function render(root, tab, api) {
   $('#ranking').onclick = (e) => {
     const b = e.target.closest('button')
     if (b) {
+      ++pickID
       rank = b.dataset.key
-      toggle('ranking', rank)
+      toggle('#ranking button', 'key', rank)
       topView(s, rank, pin)
     }
   }
@@ -344,6 +334,7 @@ export async function render(root, tab, api) {
     let result = await fetchRange(range)
     // A fresh server has too few full-week buckets. Keep the requested range,
     // and increase the resolution of the portion for which we have samples.
+    if (id !== historyID) return
     const start = result.points[0]?.ts
     if (start && result.step > 5 && range.to - start < (range.to - range.from) / 3) {
       result = await fetchRange({ from: Math.min(start, range.to - 5), to: range.to })
@@ -351,14 +342,16 @@ export async function render(root, tab, api) {
     if (id !== historyID) return
     h = result
     lastSync = Date.now()
-    draw()
+    return true
   }
   async function changeRange(value, dates) {
     custom = dates || null
     if (!custom) span = Number(value)
-    reset()
+    ++pickID
+    pin = null
+    topView(s, rank, null)
     try {
-      await history()
+      if (await history()) draw()
     } catch (e) {
       toast(e.message, 'error')
     }
@@ -416,9 +409,11 @@ export async function render(root, tab, api) {
     try {
       const prev = s.current.ts
       s = await api('/api/monitor/now')
-      merge(s.current)
-      if (force || (!custom && (s.current.ts - prev > 12 || Date.now() - lastSync > 300000))) await history()
+      const changed = prev !== s.current.ts
+      if (changed) merge(s.current)
       display()
+      const sync = force || (!custom && (s.current.ts - prev > 12 || Date.now() - lastSync > 300000))
+      if (sync ? await history() : changed && !custom) draw()
     } catch (e) {
       $('#update').textContent = '刷新失败'
       $('#warnings').hidden = false
@@ -432,6 +427,7 @@ export async function render(root, tab, api) {
   live = h.points.slice(-47)
   merge(s.current)
   display()
+  // The first ResizeObserver notification also draws the initial charts.
   const observer = new ResizeObserver(draw)
   for (const plot of $$('.plot', root)) observer.observe(plot)
   document.onvisibilitychange = () => {

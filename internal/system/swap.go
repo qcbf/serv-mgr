@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"serv-mgr/internal/hostcmd"
 )
 
 const (
@@ -228,7 +230,7 @@ func changeSwap(ctx context.Context, c change) error {
 			if used > 0 && availableMemory() < used {
 				return errors.New("可用内存不足，请释放内存后再关闭 Swap")
 			}
-			if _, err := command(ctx, 100*time.Second, "swapoff", swapPath); err != nil {
+			if _, err := hostcmd.Output(ctx, 100*time.Second, "swapoff", swapPath); err != nil {
 				return err
 			}
 		}

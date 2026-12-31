@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 	"serv-mgr/internal/system"
 )
@@ -19,7 +20,7 @@ import (
 func nginxFile(ctx context.Context, scope string) (string, error) {
 	switch scope {
 	case "main":
-		out, err := httpx.Run(ctx, 5*time.Second, "nginx", "-V")
+		out, err := hostcmd.Run(ctx, 5*time.Second, "nginx", "-V")
 		if err != nil {
 			return "", err
 		}
@@ -177,7 +178,7 @@ func (a siteInput) globalAction(w http.ResponseWriter, r *http.Request) {
 	if running {
 		err = checkAndReload(ctx, "")
 	} else {
-		err = command(ctx, 15*time.Second, "nginx", "-t")
+		err = hostcmd.Check(ctx, 15*time.Second, "nginx", "-t")
 	}
 	if err != nil {
 		if restore := system.UpdateConfigText(path, a.Content, before); restore != nil {

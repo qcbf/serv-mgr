@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 )
 
@@ -97,7 +98,7 @@ func managedSites(includeDeleting bool) ([]siteRow, error) {
 }
 
 func unitActive(ctx context.Context, unit string) bool {
-	_, err := httpx.Run(ctx, 4*time.Second, "systemctl", "is-active", "--quiet", unit)
+	_, err := hostcmd.Run(ctx, 4*time.Second, "systemctl", "is-active", "--quiet", unit)
 	return err == nil
 }
 
@@ -106,7 +107,7 @@ func nginxState(ctx context.Context) status {
 	if !s.Installed {
 		return s
 	}
-	out, err := httpx.Run(ctx, 4*time.Second, "nginx", "-v")
+	out, err := hostcmd.Run(ctx, 4*time.Second, "nginx", "-v")
 	if err == nil {
 		s.Version = strings.TrimSpace(strings.TrimPrefix(out, "nginx version: nginx/"))
 	}
@@ -299,7 +300,7 @@ func issue(ctx context.Context, s site, before []byte, email string) error {
 		"--non-interactive", "--agree-tos", "--keep-until-expiring",
 		"--cert-name", prefix + s.Domain, "-d", s.Domain, "--deploy-hook",
 		"/usr/sbin/nginx -t && /usr/sbin/nginx -s reload"}
-	if err := command(ctx, 4*time.Minute, "certbot", append(args, contact...)...); err != nil {
+	if err := hostcmd.Check(ctx, 4*time.Minute, "certbot", append(args, contact...)...); err != nil {
 		return err
 	}
 	s.Certificate = ""
@@ -317,13 +318,13 @@ func (a siteInput) apply(ctx context.Context) error {
 	case "install-certbot":
 		return install(ctx, "certbot", "certbot.timer")
 	case "enable-timer":
-		return command(ctx, time.Minute, "systemctl", "enable", "--now", "certbot.timer")
+		return hostcmd.Check(ctx, time.Minute, "systemctl", "enable", "--now", "certbot.timer")
 	case "disable-timer":
-		return command(ctx, time.Minute, "systemctl", "disable", "--now", "certbot.timer")
+		return hostcmd.Check(ctx, time.Minute, "systemctl", "disable", "--now", "certbot.timer")
 	case "start-server":
-		return command(ctx, time.Minute, "systemctl", "start", "nginx.service")
+		return hostcmd.Check(ctx, time.Minute, "systemctl", "start", "nginx.service")
 	case "test":
-		return command(ctx, 15*time.Second, "nginx", "-t")
+		return hostcmd.Check(ctx, 15*time.Second, "nginx", "-t")
 	case "reload":
 		return checkAndReload(ctx, "")
 	}
@@ -349,7 +350,7 @@ func (a siteInput) apply(ctx context.Context) error {
 		if s.Certificate != "" {
 			return errors.New("请在证书列表中续签这张证书")
 		}
-		if err := command(ctx, 4*time.Minute, "certbot", "renew", "--non-interactive", "--no-random-sleep-on-renew", "--cert-name", prefix+s.Domain); err != nil {
+		if err := hostcmd.Check(ctx, 4*time.Minute, "certbot", "renew", "--non-interactive", "--no-random-sleep-on-renew", "--cert-name", prefix+s.Domain); err != nil {
 			return fmt.Errorf("检查续期失败，%w", err)
 		}
 		return checkAndReload(ctx, s.Domain)

@@ -12,20 +12,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"serv-mgr/internal/hostcmd"
 )
 
 const sshDropin = "/etc/ssh/sshd_config.d/00-serv-mgr.conf"
 const sshHeader = "# Managed by serv-mgr\n"
 
 func sshUnit(ctx context.Context) string {
-	if state, err := command(ctx, 3*time.Second, "systemctl", "show", "ssh.service", "-p", "LoadState", "--value"); err == nil && state == "loaded" {
+	if state, err := hostcmd.Output(ctx, 3*time.Second, "systemctl", "show", "ssh.service", "-p", "LoadState", "--value"); err == nil && state == "loaded" {
 		return "ssh.service"
 	}
 	return "sshd.service"
 }
 
 func active(ctx context.Context, unit string) bool {
-	_, err := command(ctx, 3*time.Second, "systemctl", "is-active", "--quiet", unit)
+	_, err := hostcmd.Output(ctx, 3*time.Second, "systemctl", "is-active", "--quiet", unit)
 	return err == nil
 }
 
@@ -62,7 +64,7 @@ func readSSH(ctx context.Context, user string) (map[string]string, error) {
 	if user != "" {
 		args = append(args, "-C", "user="+user+",host=localhost,addr=127.0.0.1")
 	}
-	out, err := command(ctx, 6*time.Second, "sshd", args...)
+	out, err := hostcmd.Output(ctx, 6*time.Second, "sshd", args...)
 	if err != nil {
 		return nil, err
 	}

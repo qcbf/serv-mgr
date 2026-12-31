@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"serv-mgr/internal/hostcmd"
 )
 
 var jailPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -68,7 +70,7 @@ func failInfo(r *http.Request) (data, error) {
 		return data{"installed": false, "apt": installed("apt-get")}, nil
 	}
 	ctx := r.Context()
-	out, err := command(ctx, 6*time.Second, "fail2ban-client", "status")
+	out, err := hostcmd.Output(ctx, 6*time.Second, "fail2ban-client", "status")
 	if err != nil {
 		return data{"installed": true, "active": false, "error": err.Error()}, nil
 	}
@@ -81,7 +83,7 @@ func failInfo(r *http.Request) (data, error) {
 	if !slices.Contains(names, name) {
 		name = names[0]
 	}
-	status, err := command(ctx, 6*time.Second, "fail2ban-client", "status", name)
+	status, err := hostcmd.Output(ctx, 6*time.Second, "fail2ban-client", "status", name)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +120,7 @@ func changeFail(ctx context.Context, c change) error {
 		if err != nil || ip.Zone() != "" || !jailPattern.MatchString(c.Name) {
 			return errAction
 		}
-		out, err := command(ctx, 6*time.Second, "fail2ban-client", "status")
+		out, err := hostcmd.Output(ctx, 6*time.Second, "fail2ban-client", "status")
 		if err != nil {
 			return err
 		}

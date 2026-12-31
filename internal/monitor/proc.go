@@ -233,7 +233,8 @@ func (c *collector) sample(now time.Time, selected string) reading {
 	r.Cores, r.Supported = runtime.NumCPU(), true
 	r.Current.TS = now.Unix()
 	uptime, _, _ := strings.Cut(read(c.proc+"/uptime"), " ")
-	r.Uptime = int64(decimal(uptime))
+	seconds := decimal(uptime)
+	r.Uptime = int64(seconds)
 	if f := strings.Fields(read(c.proc + "/loadavg")); len(f) >= 3 {
 		r.Current.Load, r.Current.Load5, r.Current.Load15 = decimal(f[0]), decimal(f[1]), decimal(f[2])
 	}
@@ -267,10 +268,10 @@ func (c *collector) sample(now time.Time, selected string) reading {
 		io := delta(c.lastDisk, devices)
 		r.Current.Read, r.Current.Write = rate(io.RX, elapsed), rate(io.TX, elapsed)
 	}
-	r.Top = c.processes(now.Unix(), duration, elapsed)
+	r.Top = c.processes(r.Current.TS, duration, elapsed)
 	r.Processes = len(c.prev)
 	// Linux x86 exports /proc/<pid>/stat start times in USER_HZ (100 Hz).
-	c.lastUptimeTicks = int64(math.Round(decimal(uptime) * 100))
+	c.lastUptimeTicks = int64(math.Round(seconds * 100))
 	c.lastTime, c.lastCPU, c.lastDisk, c.before = now, ticks, devices, b
 	return r
 }

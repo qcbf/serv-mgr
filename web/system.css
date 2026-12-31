@@ -5,9 +5,6 @@
 .sys-page .sys-field {
   min-width: 0;
 }
-.sys-page input[hidden] {
-  display: none;
-}
 .sys-page h2,
 .sys-page h3 {
   margin: 0;
@@ -47,8 +44,13 @@
   align-items: start;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.sys-grid .stack {
-  align-content: start;
+@media (min-width: 1152px) {
+  .sys-host {
+    grid-template-columns: minmax(0, 0.8fr) repeat(2, minmax(0, 1fr));
+  }
+  .sys-host .stack {
+    display: contents;
+  }
 }
 .sys-tools,
 .sys-actions,
@@ -132,12 +134,12 @@
   overflow-wrap: anywhere;
   background: var(--bg);
   border-radius: 8px;
-  padding: 12px;
+  padding: 8px;
 }
 .sys-line {
   border-top: 1px solid var(--border);
-  padding: 10px 0 8px;
-  margin-top: 9px;
+  padding: 6px 0 4px;
+  margin-top: 6px;
 }
 .sys-line strong {
   font-weight: 500;
@@ -145,7 +147,7 @@
 }
 .sys-note {
   font-size: 13px;
-  line-height: 1.7;
+  line-height: 1.55;
   color: var(--muted);
   margin: 5px 0 0;
   overflow-wrap: anywhere;
@@ -161,29 +163,6 @@
 .sys-dir a:hover {
   text-decoration: underline;
 }
-.sys-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  color: var(--muted);
-  background: var(--bg);
-  border-radius: 6px;
-  line-height: 1.5;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.sys-state:before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  border-radius: 50%;
-}
-.sys-ok {
-  background: color-mix(in srgb, var(--green) 8%, white);
-  color: var(--green);
-}
 .sys-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -196,8 +175,8 @@
 .sys-metrics div {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-left: 11px;
+  gap: 2px;
+  padding-left: 10px;
   overflow-wrap: anywhere;
   border-left: 1px solid var(--border);
 }
@@ -218,7 +197,7 @@
   display: grid;
   gap: var(--gap);
   grid-template-columns: auto 1fr;
-  margin: 20px 0 0;
+  margin: 10px 0 0;
 }
 .sys-detail dt {
   color: var(--muted);
@@ -262,7 +241,7 @@
 }
 .sys-align {
   text-align: center;
-  padding: 48px 12px;
+  padding: 28px 12px;
 }
 .sys-align b {
   font-size: 17px;
@@ -334,7 +313,7 @@
   gap: 14px;
 }
 .sys-footer {
-  margin-top: 16px;
+  margin-top: 10px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -348,15 +327,12 @@
   border: none;
   border-radius: 12px;
   margin: auto;
-  padding: 22px;
+  padding: 14px;
   background: var(--surface);
   color: var(--text);
 }
 .sys-page dialog.sys-small {
   width: min(410px, 94vw);
-}
-.sys-dialog::backdrop {
-  background: rgba(23, 36, 54, 0.38);
 }
 .sys-page .sys-dialog:not(.sys-small) textarea {
   width: 100%;
@@ -472,13 +448,6 @@
     gap: 6px 12px;
   }
 }
-.sys-warning {
-  padding: 12px 16px;
-  color: #925600;
-  border-radius: 8px;
-  background: #fff6e5;
-  font-size: 13px;
-}
 @media (max-width: 900px) {
   .sys-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -491,14 +460,8 @@
   .sys-files {
     grid-template-columns: minmax(0, 1fr);
   }
-  .sys-files {
-    gap: var(--gap);
-  }
 }
 @media (max-width: 520px) {
-  .sys-page .pad {
-    padding: 10px;
-  }
   .sys-page .sys-header {
     gap: var(--gap);
   }

@@ -50,7 +50,7 @@ func main() {
 }
 
 func build() error {
-	// Serialize concurrent builds and publish the new version only after the ZIP and checksum.
+	// Serialize concurrent builds and publish the new version only after the ZIP and both checksums.
 	pending, err := os.OpenFile("VERSION.tmp", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {
 		return fmt.Errorf("无法创建 VERSION.tmp，请检查是否有其他打包任务：%w", err)
@@ -86,6 +86,7 @@ func build() error {
 
 func writeArchive() error {
 	const archive = "dist/serv-mgr-linux-amd64.zip"
+	const program = "dist/serv-mgr"
 	const screenshotDir = "docs/screenshots/"
 	screenshots, err := filepath.Glob(screenshotDir + "*.png")
 	if err != nil {
@@ -96,9 +97,9 @@ func writeArchive() error {
 		return err
 	}
 	defer file.Close()
-	h := sha256.New()
-	w := zip.NewWriter(io.MultiWriter(file, h))
-	files := []string{"dist/serv-mgr", "deploy/serv-mgr.service", "deploy/nginx-panel.conf.example", "LICENSE", "README.md"}
+	archiveHash, programHash := sha256.New(), sha256.New()
+	w := zip.NewWriter(io.MultiWriter(file, archiveHash))
+	files := []string{program, "deploy/serv-mgr.service", "deploy/nginx-panel.conf.example", "LICENSE", "README.md"}
 	for _, path := range append(files, screenshots...) {
 		src, err := os.Open(path)
 		if err != nil {
@@ -107,7 +108,7 @@ func writeArchive() error {
 		// Use the same metadata for a given build on every host.
 		header := &zip.FileHeader{Name: filepath.Base(path), Method: zip.Deflate, Modified: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)}
 		header.SetMode(0644)
-		if path == "dist/serv-mgr" {
+		if path == program {
 			header.SetMode(0755)
 		}
 		entry, err := w.CreateHeader(header)
@@ -122,6 +123,9 @@ func writeArchive() error {
 					_, err = entry.Write(readme)
 				}
 			} else {
+				if path == program {
+					entry = io.MultiWriter(entry, programHash)
+				}
 				_, err = io.Copy(entry, src)
 			}
 		}
@@ -139,8 +143,15 @@ func writeArchive() error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	line := fmt.Sprintf("%x  %s\n", h.Sum(nil), filepath.Base(archive))
-	if err := os.WriteFile(archive+".sha256", []byte(line), 0644); err != nil {
+	if err := writeChecksum(program, programHash.Sum(nil)); err != nil {
+		return err
+	}
+	return writeChecksum(archive, archiveHash.Sum(nil))
+}
+
+func writeChecksum(path string, sum []byte) error {
+	line := fmt.Sprintf("%x  %s\n", sum, filepath.Base(path))
+	if err := os.WriteFile(path+".sha256", []byte(line), 0644); err != nil {
 		return err
 	}
 	fmt.Print(line)

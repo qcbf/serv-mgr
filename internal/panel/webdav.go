@@ -2,6 +2,7 @@ package panel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,11 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,21 +25,24 @@ import (
 )
 
 const (
-	webDAVPath      = "/webdav"
-	webDAVDirectory = "webdav"
-	webDAVUser      = "webdav"
-	webDAVListen    = "127.0.0.1:19801"
+	webDAVPath       = "/webdav"
+	webDAVPublicPath = webDAVPath + "/public"
+	webDAVDirectory  = "webdav"
+	webDAVUser       = "webdav"
+	webDAVListen     = "127.0.0.1:19801"
 )
 
 // webDAVAccount contains the immutable serving state for one account. A new
 // value is installed when an account changes, so requests already in flight
 // keep using the old, valid handler until they complete.
 type webDAVAccount struct {
-	id       int64
-	username string
-	path     string
-	hash     []byte
-	handler  *webdav.Handler
+	id           int64
+	username     string
+	path         string
+	hash         []byte
+	handler      *webdav.Handler
+	httpDownload bool
+	httpPreview  bool
 
 	auth            [32]byte
 	hashFingerprint [32]byte
@@ -49,11 +54,6 @@ func passwordMatches(hash []byte, password string) bool {
 		return bcrypt.CompareHashAndPassword(digest, passwordDigest(password)) == nil
 	}
 	return len(password) <= 72 && bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
-}
-
-func (a *App) initWebDAV() error {
-	a.webdavRoot = a.config.WebDAVPath
-	return a.loadWebDAVCredentials(filepath.Dir(a.initial))
 }
 
 func newWebDAVHandler(root string) *webdav.Handler {
@@ -75,7 +75,7 @@ func normalizeWebDAVListen(value string) string {
 }
 
 func webDAVListenDisplay(value string) string {
-	return strings.TrimSuffix(value, "/") + webDAVPath
+	return strings.TrimSuffix(value, "/")
 }
 
 func ensureWebDAVDirectory(root string) error {
@@ -95,6 +95,23 @@ func ensureWebDAVDirectory(root string) error {
 	return nil
 }
 
+func (a *App) ensureWebDAVUserHTTPColumns() error {
+	const exists = `SELECT EXISTS(SELECT 1 FROM pragma_table_info('panel_webdav_users') WHERE name=?)`
+	for _, column := range []string{"http_download", "http_preview"} {
+		var present bool
+		if err := a.db.QueryRow(exists, column).Scan(&present); err != nil {
+			return err
+		}
+		if present {
+			continue
+		}
+		if _, err := a.db.Exec("ALTER TABLE panel_webdav_users ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *App) loadWebDAVCredentials(dir string) error {
 	if _, err := a.db.Exec(`CREATE TABLE IF NOT EXISTS panel_webdav (
  id INTEGER PRIMARY KEY CHECK(id=1), hash BLOB NOT NULL
@@ -105,8 +122,13 @@ func (a *App) loadWebDAVCredentials(dir string) error {
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  username TEXT NOT NULL UNIQUE,
  path TEXT NOT NULL,
- hash BLOB NOT NULL
+ hash BLOB NOT NULL,
+ http_download INTEGER NOT NULL DEFAULT 0,
+ http_preview INTEGER NOT NULL DEFAULT 0
  )`); err != nil {
+		return err
+	}
+	if err := a.ensureWebDAVUserHTTPColumns(); err != nil {
 		return err
 	}
 	a.webdavPasswordFile = filepath.Join(dir, "webdav-password")
@@ -144,7 +166,7 @@ func (a *App) loadWebDAVCredentials(dir string) error {
 		}
 	}
 
-	rows, err := a.db.Query("SELECT id,username,path,hash FROM panel_webdav_users ORDER BY id")
+	rows, err := a.db.Query("SELECT id,username,path,hash,http_download,http_preview FROM panel_webdav_users ORDER BY id")
 	if err != nil {
 		return err
 	}
@@ -155,7 +177,8 @@ func (a *App) loadWebDAVCredentials(dir string) error {
 		var id int64
 		var username, root string
 		var hash []byte
-		if err := rows.Scan(&id, &username, &root, &hash); err != nil {
+		var httpDownload, httpPreview int
+		if err := rows.Scan(&id, &username, &root, &hash, &httpDownload, &httpPreview); err != nil {
 			return err
 		}
 		if id <= 0 || !validWebDAVUser(username) || !validWebDAVPath(root) || len(hash) == 0 {
@@ -167,7 +190,10 @@ func (a *App) loadWebDAVCredentials(dir string) error {
 		if err := ensureWebDAVDirectory(root); err != nil {
 			return err
 		}
-		user := &webDAVAccount{id: id, username: username, path: root, hash: append([]byte(nil), hash...), handler: newWebDAVHandler(root)}
+		user := &webDAVAccount{
+			id: id, username: username, path: root, hash: hash,
+			handler: newWebDAVHandler(root), httpDownload: httpDownload != 0, httpPreview: httpPreview != 0,
+		}
 		users[id], byName[username] = user, user
 	}
 	if err := rows.Err(); err != nil {
@@ -176,6 +202,13 @@ func (a *App) loadWebDAVCredentials(dir string) error {
 	first := firstWebDAVUser(users)
 	if first == nil {
 		return errors.New("WebDAV 至少需要一个账户")
+	}
+	if a.webdavLegacyPublic {
+		first.httpDownload, first.httpPreview = true, true
+		if _, err := a.db.Exec("UPDATE panel_webdav_users SET http_download=1,http_preview=1 WHERE id=?", first.id); err != nil {
+			return err
+		}
+		a.webdavLegacyPublic = false
 	}
 	if _, err := a.db.Exec(`INSERT INTO panel_webdav(id,hash) VALUES(1,?)
  ON CONFLICT(id) DO UPDATE SET hash=excluded.hash`, first.hash); err != nil {
@@ -191,9 +224,6 @@ func (a *App) loadWebDAVCredentials(dir string) error {
 		}
 	}
 	a.webdavUsers, a.webdavUsersByName = users, byName
-	a.webdavRoot = first.path
-	a.webdavHandler = first.handler
-	a.webdavPasswordHash = append([]byte(nil), first.hash...)
 	return nil
 }
 
@@ -222,37 +252,31 @@ func firstWebDAVUser(users map[int64]*webDAVAccount) *webDAVAccount {
 	return first
 }
 
-func cloneWebDAVUsers(users map[int64]*webDAVAccount) map[int64]*webDAVAccount {
-	next := make(map[int64]*webDAVAccount, len(users))
-	for id, user := range users {
-		next[id] = user
+// Save the account change and the compatibility settings in one transaction.
+// Callers hold a.mu. Publish the new lookup maps only after a successful commit.
+func (a *App) saveWebDAVLocked(ctx context.Context, cfg Config, users map[int64]*webDAVAccount, change func(*sql.Tx) error) error {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return next
-}
-
-func webDAVUsersByUsername(users map[int64]*webDAVAccount) map[string]*webDAVAccount {
+	defer tx.Rollback()
+	if err := change(tx); err != nil {
+		return err
+	}
+	cfg, err = writeWebDAVConfigLocked(tx, cfg, users)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	byName := make(map[string]*webDAVAccount, len(users))
 	for _, user := range users {
 		byName[user.username] = user
 	}
-	return byName
-}
-
-func (a *App) applyWebDAVUsersLocked(users map[int64]*webDAVAccount, cfg Config) {
-	a.webdavUsers = users
-	a.webdavUsersByName = webDAVUsersByUsername(users)
+	a.webdavUsers, a.webdavUsersByName = users, byName
 	a.config = cfg
-	a.webdavAuth = [32]byte{}
-	a.webdavHash = [32]byte{}
-	a.webdavUntil = time.Time{}
-	first := firstWebDAVUser(users)
-	if first == nil {
-		a.webdavRoot, a.webdavHandler, a.webdavPasswordHash = "", nil, nil
-		return
-	}
-	a.webdavRoot = first.path
-	a.webdavHandler = first.handler
-	a.webdavPasswordHash = append([]byte(nil), first.hash...)
+	return nil
 }
 
 func writeWebDAVConfigLocked(tx *sql.Tx, cfg Config, users map[int64]*webDAVAccount) (Config, error) {
@@ -417,11 +441,6 @@ func (a *App) webdavAuthenticate(ctx context.Context, user, password string) (*w
 	return current, true
 }
 
-func (a *App) webdavPasswordOK(ctx context.Context, user, password string) bool {
-	_, ok := a.webdavAuthenticate(ctx, user, password)
-	return ok
-}
-
 func (a *App) serveWebDAV(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	enabled := a.config.WebDAVEnabled
@@ -431,6 +450,11 @@ func (a *App) serveWebDAV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Vary", "Authorization")
+	// Browsers reuse Basic auth from /webdav/ on public links. Resolve those
+	// reads by URL before looking up the signed-in account's private files.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && a.serveWebDAVPublic(w, r) {
+		return
+	}
 	username, password, ok := r.BasicAuth()
 	var user *webDAVAccount
 	if ok {
@@ -456,12 +480,15 @@ func (a *App) WebDAVHandler() http.Handler {
 
 func webDAVUserInfo(user *webDAVAccount) map[string]any {
 	return map[string]any{
-		"id":          user.id,
-		"username":    user.username,
-		"path":        user.path,
-		"passwordSet": len(user.hash) > 0,
-		"writable":    true,
-		"lock":        true,
+		"id":           user.id,
+		"username":     user.username,
+		"path":         user.path,
+		"passwordSet":  len(user.hash) > 0,
+		"httpDownload": user.httpDownload,
+		"httpPreview":  user.httpPreview,
+		"publicURL":    webDAVPublicURL(user),
+		"writable":     true,
+		"lock":         true,
 	}
 }
 
@@ -472,32 +499,22 @@ func (a *App) webdavInfo(w http.ResponseWriter, _ *http.Request) {
 func (a *App) webdavInfoWithPath(w http.ResponseWriter, pathRemoved *bool) {
 	a.mu.Lock()
 	cfg, file := a.config, a.webdavPasswordFile
-	users := make([]*webDAVAccount, 0, len(a.webdavUsers))
-	for _, user := range a.webdavUsers {
-		users = append(users, user)
-	}
+	users := slices.Collect(maps.Values(a.webdavUsers))
 	a.mu.Unlock()
-	sort.Slice(users, func(i, j int) bool { return users[i].id < users[j].id })
-	items := make([]map[string]any, 0, len(users))
-	userMap := make(map[int64]*webDAVAccount, len(users))
-	for _, user := range users {
-		items = append(items, webDAVUserInfo(user))
-		userMap[user.id] = user
+	slices.SortFunc(users, func(a, b *webDAVAccount) int { return cmp.Compare(a.id, b.id) })
+	items := make([]map[string]any, len(users))
+	for i, user := range users {
+		items[i] = webDAVUserInfo(user)
 	}
-	first := firstWebDAVUser(userMap)
-	initial := false
 	if file != "" {
-		_, err := os.Stat(file)
-		initial = err == nil
+		if _, err := os.Stat(file); err != nil {
+			file = ""
+		}
 	}
-	passwordFile := ""
-	if initial {
-		passwordFile = file
-	}
-	passwordSet := first != nil && len(first.hash) > 0
-	pathValue, username := cfg.WebDAVPath, cfg.WebDAVUser
-	if first != nil {
-		pathValue, username = first.path, first.username
+	pathValue, username, passwordSet := cfg.WebDAVPath, cfg.WebDAVUser, false
+	if len(users) > 0 {
+		first := users[0]
+		pathValue, username, passwordSet = first.path, first.username, len(first.hash) > 0
 	}
 	result := map[string]any{
 		"url":          webDAVPath + "/",
@@ -506,8 +523,8 @@ func (a *App) webdavInfoWithPath(w http.ResponseWriter, pathRemoved *bool) {
 		"path":         pathValue,
 		"listen":       webDAVListenDisplay(cfg.WebDAVListen),
 		"passwordSet":  passwordSet,
-		"passwordFile": passwordFile,
-		"initial":      initial,
+		"passwordFile": file,
+		"initial":      file != "",
 		"writable":     true,
 		"lock":         true,
 		"users":        items,
@@ -542,7 +559,6 @@ func (a *App) updateWebDAV(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	a.mu.Lock()
 	currentFirst := firstWebDAVUser(a.webdavUsers)
 	a.mu.Unlock()
@@ -585,7 +601,7 @@ func (a *App) updateWebDAV(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "WebDAV 至少需要一个账户")
 		return
 	}
-	nextUsers := cloneWebDAVUsers(a.webdavUsers)
+	nextUsers := maps.Clone(a.webdavUsers)
 	if legacyUpdate {
 		if existing := a.webdavUsersByName[username]; existing != nil && existing.id != currentFirst.id {
 			a.mu.Unlock()
@@ -600,7 +616,10 @@ func (a *App) updateWebDAV(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		nextUsers[currentFirst.id] = &webDAVAccount{id: currentFirst.id, username: username, path: pathValue, hash: nextHash, handler: newWebDAVHandler(pathValue)}
+		nextUsers[currentFirst.id] = &webDAVAccount{
+			id: currentFirst.id, username: username, path: pathValue, hash: nextHash,
+			handler: newWebDAVHandler(pathValue), httpDownload: currentFirst.httpDownload, httpPreview: currentFirst.httpPreview,
+		}
 	}
 	cfg := a.config
 	if in.Enabled != nil {
@@ -609,48 +628,34 @@ func (a *App) updateWebDAV(w http.ResponseWriter, r *http.Request) {
 	if listen != "" {
 		cfg.WebDAVListen = listen
 	}
-	tx, err := a.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法保存 WebDAV 设置")
-		return
-	}
-	if legacyUpdate {
-		if _, err = tx.Exec("UPDATE panel_webdav_users SET username=?,path=?,hash=? WHERE id=?", username, pathValue, nextHash, currentFirst.id); err != nil {
-			_ = tx.Rollback()
-			a.mu.Unlock()
-			httpx.Error(w, 500, "无法保存 WebDAV 设置")
-			return
+	err := a.saveWebDAVLocked(r.Context(), cfg, nextUsers, func(tx *sql.Tx) error {
+		if !legacyUpdate {
+			return nil
 		}
-	}
-	cfg, err = writeWebDAVConfigLocked(tx, cfg, nextUsers)
+		_, err := tx.Exec("UPDATE panel_webdav_users SET username=?,path=?,hash=? WHERE id=?", username, pathValue, nextHash, currentFirst.id)
+		return err
+	})
 	if err != nil {
-		_ = tx.Rollback()
 		a.mu.Unlock()
 		httpx.Error(w, 500, "无法保存 WebDAV 设置")
 		return
 	}
-	if err = tx.Commit(); err != nil {
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法保存 WebDAV 设置")
-		return
-	}
-	passwordFile := a.webdavPasswordFile
-	a.applyWebDAVUsersLocked(nextUsers, cfg)
 	if passwordChanged {
-		_ = os.Remove(passwordFile)
+		_ = os.Remove(a.webdavPasswordFile)
 	}
 	a.mu.Unlock()
 	a.webdavInfo(w, r)
 }
 
 type webDAVUserChange struct {
-	Action     string `json:"action"`
-	ID         int64  `json:"id"`
-	Path       string `json:"path"`
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	DeletePath *bool  `json:"deletePath"`
+	Action       string `json:"action"`
+	ID           int64  `json:"id"`
+	Path         string `json:"path"`
+	Username     string `json:"username"`
+	Password     string `json:"password"`
+	HTTPDownload *bool  `json:"httpDownload"`
+	HTTPPreview  *bool  `json:"httpPreview"`
+	DeletePath   *bool  `json:"deletePath"`
 }
 
 func (a *App) updateWebDAVUser(w http.ResponseWriter, r *http.Request) {
@@ -703,60 +708,45 @@ func (a *App) updateWebDAVUser(w http.ResponseWriter, r *http.Request) {
 		}
 		hash = append([]byte(nil), existing.hash...)
 	}
-	nextUsers := cloneWebDAVUsers(a.webdavUsers)
-	updated := &webDAVAccount{id: in.ID, username: username, path: pathValue, hash: hash, handler: newWebDAVHandler(pathValue)}
+	httpDownload, httpPreview := false, false
 	if existing != nil {
-		updated.id = existing.id
+		httpDownload, httpPreview = existing.httpDownload, existing.httpPreview
 	}
-	cfg := a.config
-	tx, err := a.db.BeginTx(r.Context(), nil)
+	if in.HTTPDownload != nil {
+		httpDownload = *in.HTTPDownload
+	}
+	if in.HTTPPreview != nil {
+		httpPreview = *in.HTTPPreview
+	}
+	nextUsers := maps.Clone(a.webdavUsers)
+	updated := &webDAVAccount{
+		id: in.ID, username: username, path: pathValue, hash: hash,
+		handler: newWebDAVHandler(pathValue), httpDownload: httpDownload, httpPreview: httpPreview,
+	}
+	err := a.saveWebDAVLocked(r.Context(), a.config, nextUsers, func(tx *sql.Tx) error {
+		if existing == nil {
+			err := tx.QueryRow(`INSERT INTO panel_webdav_users(username,path,hash,http_download,http_preview)
+				VALUES(?,?,?,?,?) RETURNING id`, username, pathValue, hash, httpDownload, httpPreview).Scan(&updated.id)
+			if err != nil {
+				return err
+			}
+		} else {
+			_, err := tx.Exec(`UPDATE panel_webdav_users SET username=?,path=?,hash=?,http_download=?,http_preview=?
+				WHERE id=?`, username, pathValue, hash, httpDownload, httpPreview, existing.id)
+			if err != nil {
+				return err
+			}
+		}
+		nextUsers[updated.id] = updated
+		return nil
+	})
 	if err != nil {
 		a.mu.Unlock()
 		httpx.Error(w, 500, "无法保存 WebDAV 账户")
 		return
 	}
-	if existing == nil {
-		result, insertErr := tx.Exec("INSERT INTO panel_webdav_users(username,path,hash) VALUES(?,?,?)", username, pathValue, hash)
-		if insertErr != nil {
-			_ = tx.Rollback()
-			a.mu.Unlock()
-			httpx.Error(w, 500, "无法保存 WebDAV 账户")
-			return
-		}
-		updated.id, insertErr = result.LastInsertId()
-		if insertErr != nil || updated.id <= 0 {
-			_ = tx.Rollback()
-			a.mu.Unlock()
-			httpx.Error(w, 500, "无法保存 WebDAV 账户")
-			return
-		}
-	} else {
-		if _, err = tx.Exec("UPDATE panel_webdav_users SET username=?,path=?,hash=? WHERE id=?", username, pathValue, hash, existing.id); err != nil {
-			_ = tx.Rollback()
-			a.mu.Unlock()
-			httpx.Error(w, 500, "无法保存 WebDAV 账户")
-			return
-		}
-	}
-	nextUsers[updated.id] = updated
-	cfg, err = writeWebDAVConfigLocked(tx, cfg, nextUsers)
-	if err != nil {
-		_ = tx.Rollback()
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法保存 WebDAV 账户")
-		return
-	}
-	if err = tx.Commit(); err != nil {
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法保存 WebDAV 账户")
-		return
-	}
-	firstBefore := firstWebDAVUser(a.webdavUsers)
-	firstAfter := firstWebDAVUser(nextUsers)
-	passwordFile := a.webdavPasswordFile
-	a.applyWebDAVUsersLocked(nextUsers, cfg)
-	if passwordChanged && firstBefore != nil && firstAfter != nil && firstBefore.id == firstAfter.id && firstAfter.id == updated.id {
-		_ = os.Remove(passwordFile)
+	if passwordChanged && existing != nil && firstWebDAVUser(nextUsers) == updated {
+		_ = os.Remove(a.webdavPasswordFile)
 	}
 	a.mu.Unlock()
 	a.webdavInfo(w, r)
@@ -811,7 +801,7 @@ func (a *App) deleteWebDAVUser(w http.ResponseWriter, r *http.Request, id int64,
 		httpx.Error(w, 400, "至少需要保留一个 WebDAV 账户")
 		return
 	}
-	nextUsers := cloneWebDAVUsers(a.webdavUsers)
+	nextUsers := maps.Clone(a.webdavUsers)
 	delete(nextUsers, id)
 	empty, err := webDAVDirectoryEmpty(current.path)
 	if err != nil {
@@ -828,33 +818,16 @@ func (a *App) deleteWebDAVUser(w http.ResponseWriter, r *http.Request, id int64,
 	if removePath && webDAVPathUsedByOther(a.webdavUsers, id, current.path) {
 		removePath = false
 	}
-	tx, err := a.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法删除 WebDAV 账户")
-		return
-	}
-	if _, err = tx.Exec("DELETE FROM panel_webdav_users WHERE id=?", id); err != nil {
-		_ = tx.Rollback()
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法删除 WebDAV 账户")
-		return
-	}
-	cfg, err := writeWebDAVConfigLocked(tx, a.config, nextUsers)
-	if err != nil {
-		_ = tx.Rollback()
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法删除 WebDAV 账户")
-		return
-	}
-	if err = tx.Commit(); err != nil {
-		a.mu.Unlock()
-		httpx.Error(w, 500, "无法删除 WebDAV 账户")
-		return
-	}
 	wasFirst := firstWebDAVUser(a.webdavUsers).id == id
-	passwordFile := a.webdavPasswordFile
-	a.applyWebDAVUsersLocked(nextUsers, cfg)
+	err = a.saveWebDAVLocked(r.Context(), a.config, nextUsers, func(tx *sql.Tx) error {
+		_, err := tx.Exec("DELETE FROM panel_webdav_users WHERE id=?", id)
+		return err
+	})
+	if err != nil {
+		a.mu.Unlock()
+		httpx.Error(w, 500, "无法删除 WebDAV 账户")
+		return
+	}
 	pathRemoved := false
 	if removePath {
 		if err := os.RemoveAll(current.path); err == nil {
@@ -862,7 +835,7 @@ func (a *App) deleteWebDAVUser(w http.ResponseWriter, r *http.Request, id int64,
 		}
 	}
 	if wasFirst {
-		_ = os.Remove(passwordFile)
+		_ = os.Remove(a.webdavPasswordFile)
 	}
 	a.mu.Unlock()
 	a.webdavInfoWithPath(w, &pathRemoved)

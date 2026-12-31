@@ -7,12 +7,10 @@ import (
 	"database/sql"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
 
-	"golang.org/x/net/webdav"
 	"serv-mgr/internal/httpx"
 )
 
@@ -36,22 +34,19 @@ type App struct {
 	failures           map[string]failure
 	checks             chan struct{}
 	terminals          map[string]*terminal
-	webdavRoot         string
-	webdavHandler      *webdav.Handler
 	webdavUsers        map[int64]*webDAVAccount
 	webdavUsersByName  map[string]*webDAVAccount
-	webdavAuth         [32]byte
-	webdavHash         [32]byte
-	webdavUntil        time.Time
-	webdavPasswordHash []byte
 	webdavPasswordFile string
+	webdavLegacyPublic bool
 	WebDAVGenerated    bool
 }
 
 func New(ctx context.Context, db *sql.DB, dir string, reset bool) (*App, error) {
-	a := &App{ctx: ctx, db: db, instance: secret(), sessions: make(map[string]*session), failures: make(map[string]failure),
-		checks: make(chan struct{}, 1), terminals: make(map[string]*terminal), webdavRoot: filepath.Join(dir, webDAVDirectory),
-		webdavUsers: make(map[int64]*webDAVAccount), webdavUsersByName: make(map[string]*webDAVAccount)}
+	a := &App{
+		ctx: ctx, db: db, instance: secret(),
+		sessions: make(map[string]*session), failures: make(map[string]failure),
+		checks: make(chan struct{}, 1), terminals: make(map[string]*terminal),
+	}
 	if err := a.load(dir, reset); err != nil {
 		return nil, err
 	}
@@ -61,7 +56,7 @@ func New(ctx context.Context, db *sql.DB, dir string, reset bool) (*App, error) 
 	if err := a.loadSessions(); err != nil {
 		return nil, err
 	}
-	if err := a.initWebDAV(); err != nil {
+	if err := a.loadWebDAVCredentials(dir); err != nil {
 		return nil, err
 	}
 	context.AfterFunc(ctx, func() {

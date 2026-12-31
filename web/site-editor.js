@@ -1,5 +1,5 @@
-import { $, $$, esc as h, icon, confirmAction } from './ui.js'
-import { field, modal, note, options } from './service-dialog.js'
+import { $, $$, esc as h, options, icon, confirmAction } from './ui.js'
+import { field, modal, note } from './service-dialog.js'
 import { editorTools } from './text-editor.js'
 
 export function siteRules(site) {
@@ -103,6 +103,8 @@ function ruleFields(rule) {
   <div class="site-route-mode">
     ${check('stripPrefix', '去掉代理路径', rule.stripPrefix)}
     <span class="svc-muted" data-example></span>
+    <button type="button" class="svc-link" data-test-rule>测试连接</button>
+    <span class="svc-muted" data-rule-test role="status" aria-live="polite"></span>
   </div>
   <details><summary>Host、WebSocket 与超时</summary>
     <div class="svc-split">
@@ -162,11 +164,15 @@ function ruleValues(row) {
 
 const directory = (value) => (value.endsWith('/') ? value : value + '/')
 
+function upstreamURL(row) {
+  const target = upstreamTarget(row)
+  if (!target || target.includes('://')) return target
+  return 'http://' + (/^\d+(\/|$)/.test(target) ? '127.0.0.1:' : '') + target
+}
+
 function showExample(row) {
   const path = directory($('[name=path]', row).value.trim())
-  let target = upstreamTarget(row)
-  if (/^\d+(\/|$)/.test(target)) target = '127.0.0.1:' + target
-  if (target && !target.includes('://')) target = 'http://' + target
+  const target = upstreamURL(row)
   const replace = /^https?:\/\/[^/]+\/.+/.test(target)
   const strip = $('[name=stripPrefix]', row)
   strip.disabled = replace || (path === '/' && !strip.defaultChecked)
@@ -222,9 +228,8 @@ function siteFields(s) {
       <div class="svc-muted" data-destination></div>
     </fieldset>
     <fieldset data-proxies>
-      <div class="svc-between"><b>反向代理</b><div class="svc-ops"><button type="button" class="svc-link" data-test-proxy>测试连接</button><button type="button" class="svc-link" data-add>${icon('plus', 15)}添加规则</button></div></div>
+      <div class="svc-between"><b>反向代理</b><div class="svc-ops"><button type="button" class="svc-link" data-add>${icon('plus', 15)}添加规则</button></div></div>
       <div class="svc-muted" data-help></div>
-      <div class="svc-muted" data-proxy-test role="status" aria-live="polite"></div>
       <div data-rules></div>
     </fieldset>
     <details class="site-options"><summary>请求限制、连接、压缩与日志</summary>
@@ -258,20 +263,23 @@ export function editSite(view, site, api, save) {
   const { domain, kind, target, destination, keepURI } = form.elements
   const rows = $('[data-rules]', form)
   const add = $('[data-add]', form)
-  const testProxy = $('[data-test-proxy]', form)
-  const proxyTest = $('[data-proxy-test]', form)
   let ports,
     rootRule,
     last = ''
 
+  function syncDomain() {
+    const completed = completeSiteDomain(domain.value)
+    if (completed !== domain.value) {
+      domain.value = completed
+      update()
+    }
+    return completed
+  }
+
   function values() {
     const fields = form.elements
     const redirect = kind.value === 'redirect'
-    const completedDomain = completeSiteDomain(domain.value)
-    if (completedDomain !== domain.value.trim()) {
-      domain.value = completedDomain
-      update()
-    }
+    const completedDomain = syncDomain()
     return {
       domain: completedDomain,
       kind: kind.value,
@@ -305,6 +313,8 @@ export function editSite(view, site, api, save) {
     const protocol = $('[name=upstreamProtocol]', row)
     const path = $('[name=upstreamPath]', row)
     const selector = $('[data-container] select', row)
+    const test = $('[data-test-rule]', row)
+    const result = $('[data-rule-test]', row)
     ports ??= containerPorts(api).catch(() => [])
     ports.then((items) => {
       if (!items.length) return
@@ -335,6 +345,31 @@ export function editSite(view, site, api, save) {
       row.remove()
       update()
     }
+    test.onclick = async () => {
+      const target = upstreamURL(row)
+      if (!target) {
+        result.textContent = '请先填写上游地址和端口。'
+        return
+      }
+      const requestPath = $('[name=path]', row).value.trim() || '/'
+      test.disabled = true
+      result.textContent = '正在测试…'
+      try {
+        const response = await api('/api/sites/action', {
+          op: 'test-upstream',
+          domain: completeSiteDomain(domain.value),
+          path: requestPath,
+          target,
+        })
+        result.textContent =
+          (response.reachable ? '连接成功' : '连接失败') +
+          (response.status ? ' · HTTP ' + response.status : '')
+      } catch (err) {
+        result.textContent = err.message
+      } finally {
+        test.disabled = false
+      }
+    }
     const host = $('[name=host]', row)
     const custom = $('[name=customHost]', row)
     host.onchange = () => {
@@ -342,7 +377,10 @@ export function editSite(view, site, api, save) {
       if (!custom.disabled) $('details', row).open = true
     }
     host.onchange()
-    row.oninput = () => showExample(row)
+    row.oninput = () => {
+      result.textContent = ''
+      showExample(row)
+    }
     showExample(row)
     return row
   }
@@ -373,43 +411,6 @@ export function editSite(view, site, api, save) {
       '/news?id=1 → ' + (keepURI.checked ? url.replace(/\/$/, '') + '/news?id=1' : url)
   }
 
-  testProxy.onclick = async () => {
-    const rules = [...rows.children]
-      .map((row) => ({ row, target: upstreamTarget(row) }))
-      .filter((item) => item.target)
-    if (!rules.length) {
-      proxyTest.textContent = '请先填写上游地址和端口。'
-      return
-    }
-    testProxy.disabled = true
-    proxyTest.textContent = '正在测试…'
-    const results = []
-    try {
-      for (const { row, target } of rules) {
-        const path = $('[name=path]', row).value.trim() || '/'
-        try {
-          const result = await api('/api/sites/action', {
-            op: 'test-upstream',
-            domain: completeSiteDomain(domain.value),
-            path,
-            target,
-          })
-          results.push(
-            path +
-              ' · ' +
-              (result.reachable ? '连接成功' : '连接失败') +
-              (result.status ? ' · HTTP ' + result.status : ''),
-          )
-        } catch (err) {
-          results.push(path + ' · ' + err.message)
-        }
-      }
-      proxyTest.textContent = results.join('；')
-    } finally {
-      testProxy.disabled = false
-    }
-  }
-
   for (const rule of siteRules(site)) addRule(rule)
   add.onclick = () => {
     const row = addRule({ path: '' })
@@ -429,13 +430,7 @@ export function editSite(view, site, api, save) {
     update()
   }
   domain.oninput = destination.oninput = keepURI.onchange = update
-  domain.onblur = () => {
-    const completed = completeSiteDomain(domain.value)
-    if (completed !== domain.value.trim()) {
-      domain.value = completed
-      update()
-    }
-  }
+  domain.onblur = syncDomain
   update()
 
   const preview = document.createElement('button')
@@ -443,11 +438,7 @@ export function editSite(view, site, api, save) {
   preview.textContent = '预览配置'
   $('.svc-footer', form).prepend(preview)
   preview.onclick = async () => {
-    const completed = completeSiteDomain(domain.value)
-    if (completed !== domain.value.trim()) {
-      domain.value = completed
-      update()
-    }
+    syncDomain()
     if (!form.reportValidity()) return
     const error = $('.svc-error', form)
     error.hidden = true

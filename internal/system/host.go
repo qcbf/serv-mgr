@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"serv-mgr/internal/hostcmd"
 )
 
 var (
@@ -58,12 +60,12 @@ func properties(s string) map[string]string {
 }
 
 func clockProps(ctx context.Context) map[string]string {
-	out, _ := command(ctx, 4*time.Second, "timedatectl", "show", "-p", "Timezone", "-p", "NTP", "-p", "NTPSynchronized", "-p", "CanNTP")
+	out, _ := hostcmd.Output(ctx, 4*time.Second, "timedatectl", "show", "-p", "Timezone", "-p", "NTP", "-p", "NTPSynchronized", "-p", "CanNTP")
 	return properties(out)
 }
 
 func timezones(ctx context.Context) []string {
-	out, _ := command(ctx, 5*time.Second, "timedatectl", "list-timezones")
+	out, _ := hostcmd.Output(ctx, 5*time.Second, "timedatectl", "list-timezones")
 	return strings.Fields(out)
 }
 

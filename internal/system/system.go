@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"serv-mgr/internal/hostcmd"
 	"serv-mgr/internal/httpx"
 )
 
@@ -167,35 +167,18 @@ func installed(name string) bool {
 	return err == nil
 }
 
-func command(ctx context.Context, d time.Duration, name string, args ...string) (string, error) {
-	out, err := httpx.Run(ctx, d, name, args...)
-	out = strings.TrimSpace(out)
-	if err != nil {
-		if len(out) > 1500 {
-			out = out[len(out)-1500:]
-		}
-		return "", fmt.Errorf("%s 执行失败 (%v) %s", name, err, out)
-	}
-	return out, nil
-}
-
 func run(ctx context.Context, name string, args ...string) error {
-	_, err := command(ctx, 25*time.Second, name, args...)
-	return err
+	return hostcmd.Check(ctx, 25*time.Second, name, args...)
 }
 
 func install(ctx context.Context, pkg string) error {
 	if !installed("apt-get") {
 		return errors.New("自动安装适用于 Debian 和 Ubuntu，请用终端安装 " + pkg)
 	}
-	if _, err := command(ctx, 4*time.Minute, "apt-get", "-q", "update"); err != nil {
-		return err
-	}
 	args := []string{"-qy", "--no-install-recommends", "install", pkg}
 	if pkg == "fail2ban" && installed("journalctl") {
 		// On minimal Debian installations sshd often logs only to journald.
 		args = append(args, "python3-systemd")
 	}
-	_, err := command(ctx, 6*time.Minute, "apt-get", args...)
-	return err
+	return hostcmd.Install(ctx, args...)
 }

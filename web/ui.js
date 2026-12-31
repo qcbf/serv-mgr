@@ -9,6 +9,13 @@ export const icon = (name, size = 18) =>
   `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${icons[name] || ''}</svg>`
 export const $ = (s, el = document) => el.querySelector(s)
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)]
+export const options = (items, selected) =>
+  items
+    .map((item) => {
+      const [value, label] = Array.isArray(item) ? item : [item, item]
+      return `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label)}</option>`
+    })
+    .join('')
 export const bytes = (v, dec = 1) => {
   if (!Number.isFinite(v)) return '—'
   const k = Math.max(0, Math.min(5, Math.floor(Math.log2(Math.max(1, v)) / 10)))
@@ -49,6 +56,7 @@ export async function writeClipboardText(text) {
 export function modal(title, body, action, submit, cls = 'primary') {
   const d = document.createElement('dialog')
   d.className = 'popup'
+  d.setAttribute('aria-label', title)
   d.innerHTML = `<form><div class="between"><h2>${esc(title)}</h2><button type="button" class="bare close" aria-label="关闭">${icon('x')}</button></div>
  <div class="popup-body">${body}</div><div class="row popup-actions"><button class="close" type="button">取消</button><button class="${cls}">${esc(action)}</button></div></form>`
   ;(document.fullscreenElement || document.body).append(d)
